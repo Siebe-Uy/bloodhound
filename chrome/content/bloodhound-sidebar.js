@@ -381,16 +381,64 @@ export function createSidebarController(deps = {}) {
 }
 
 // Auto-bootstrap inside Firefox browser windows only; never runs on Node import.
+function logBloodhound(level, msg) {
+  const line = `[Bloodhound] ${msg}`;
+  try {
+    if (level === "warn" || level === "error") {
+      globalThis.console?.[level]?.(line);
+    } else {
+      globalThis.console?.info?.(line);
+    }
+  } catch {
+    // Ignore console errors.
+  }
+  try {
+    globalThis.Services?.console?.logStringMessage?.(line);
+  } catch {
+    // Ignore nsIConsoleService errors.
+  }
+  try {
+    globalThis.dump?.(`${line}\n`);
+  } catch {
+    // Ignore dump errors when stdout is unavailable.
+  }
+}
+
+function mountSingleToolbarSlots(doc) {
+  const navSlot = doc.getElementById("bloodhound-nav-slot");
+  if (navSlot) {
+    for (const id of ["back-button", "forward-button", "stop-reload-button"]) {
+      const node = doc.getElementById(id);
+      if (node && node.parentNode !== navSlot) {
+        navSlot.appendChild(node);
+      }
+    }
+  }
+  const urlbarSlot = doc.getElementById("bloodhound-urlbar-slot");
+  const urlbarContainer = doc.getElementById("urlbar-container");
+  if (urlbarSlot && urlbarContainer && urlbarContainer.parentNode !== urlbarSlot) {
+    urlbarSlot.appendChild(urlbarContainer);
+  }
+  const extSlot = doc.getElementById("bloodhound-extensions-slot");
+  const unifiedExtBtn = doc.getElementById("unified-extensions-button");
+  if (extSlot && unifiedExtBtn && unifiedExtBtn.parentNode !== extSlot) {
+    extSlot.appendChild(unifiedExtBtn);
+  }
+}
+
 function bootstrapInFirefox() {
   if (
     typeof globalThis.ChromeUtils?.importESModule !== "function" ||
-    !globalThis.document ||
-    !globalThis.gBrowser
+    !globalThis.document
   ) {
     return;
   }
 
   const start = () => {
+    if (!globalThis.gBrowser) {
+      logBloodhound("warn", "gBrowser unavailable; skipping bootstrap");
+      return;
+    }
     try {
       const { BloodhoundBridge } = globalThis.ChromeUtils.importESModule(
         "chrome://bloodhound/content/modules/BloodhoundBridge.sys.mjs"
@@ -406,7 +454,12 @@ function bootstrapInFirefox() {
       );
 
       if (!BloodhoundBridge.isReady) {
-        BloodhoundBridge.init();
+        const initRes = BloodhoundBridge.init();
+        if (initRes.ok) {
+          logBloodhound("info", "BloodhoundBridge initialized with ABI v1");
+        } else {
+          logBloodhound("warn", `BloodhoundBridge degraded: ${initRes.degradedReason}`);
+        }
       }
 
       if (!quitObserverRegistered && globalThis.Services?.obs?.addObserver) {
@@ -527,11 +580,19 @@ function bootstrapInFirefox() {
         },
       });
 
+      mountSingleToolbarSlots(globalThis.document);
       workspaces.reconcileContainers();
       workspaces.reconcileWindowTabs(windowId, globalThis.gBrowser);
+      const saveRes = BloodhoundBridge.saveState();
+      if (saveRes.ok) {
+        logBloodhound("info", "bloodhound-state.bin saved");
+      } else {
+        logBloodhound("warn", `bloodhound-state.bin save failed: ${saveRes.code}`);
+      }
       controller.init();
       renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
       suspender.start();
+      logBloodhound("info", "bootstrap complete");
 
       globalThis.BloodhoundUI = {
         bridge: BloodhoundBridge,
@@ -549,15 +610,17 @@ function bootstrapInFirefox() {
         },
         { once: true }
       );
-    } catch {
-      // Never break Firefox window startup if Bloodhound chrome fails to bootstrap.
+    } catch (err) {
+      logBloodhound("error", `bootstrap failed: ${err?.message ?? String(err)}`);
     }
   };
 
-  if (globalThis.document.readyState === "loading") {
-    globalThis.document.addEventListener("DOMContentLoaded", start, { once: true });
-  } else {
+  if (globalThis.gBrowser && globalThis.document.readyState !== "loading") {
     start();
+  } else if (globalThis.window?.addEventListener) {
+    globalThis.window.addEventListener("load", start, { once: true });
+  } else {
+    globalThis.document.addEventListener("DOMContentLoaded", start, { once: true });
   }
 }
 

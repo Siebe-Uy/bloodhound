@@ -1,6 +1,6 @@
 namespace cli.builder
 
-pub const FIREFOX_REPO_URL: str = "https://github.com/mozilla-firefox/firefox.git"
+pub const FIREFOX_ARCHIVE_BASE_URL: str = "https://github.com/mozilla-firefox/firefox/archive"
 
 @derive(Eq, Show)
 pub enum BuilderError {
@@ -162,6 +162,41 @@ pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMod
     }
 }
 
+priv fn sync_chrome_sources(root: str, vendor: str) needs { std.sys.Fs } fails { BuilderError } {
+    let dst_root = path_join(vendor, "browser/components/bloodhound")
+    let dst_content = path_join(dst_root, "content")
+    let dst_modules = path_join(dst_root, "modules")
+    std.sys.Fs.make_dir_all(dst_content) catch { e => fail BuilderError.Io { path: dst_content, message: e.kind.message() } }
+    std.sys.Fs.make_dir_all(dst_modules) catch { e => fail BuilderError.Io { path: dst_modules, message: e.kind.message() } }
+
+    let files = [
+        "jar.mn",
+        "content/bloodhound-sidebar.js",
+        "content/bloodhound-sidebar.css",
+        "modules/BloodhoundBridge.sys.mjs",
+        "modules/BloodhoundWorkspaces.sys.mjs",
+        "modules/BloodhoundSplitView.sys.mjs",
+        "modules/BloodhoundSuspender.sys.mjs",
+    ]
+    for rel in files {
+        let src = path_join(path_join(root, "chrome"), rel)
+        let dst = path_join(dst_root, rel)
+        copy_file_atomic(src, dst)?
+    }
+}
+
+priv fn resolve_export_base(vendor: str, commit: str) -> str needs { std.sys.Process } fails { BuilderError } {
+    let cat_out = run_capture_status("git", ["cat-file", "-e", "$commit^{commit}"], vendor)?
+    if is_exit_zero(cat_out.status) {
+        return commit.clone()
+    }
+    let tag_out = run_capture_status("git", ["rev-parse", "--verify", "bloodhound-base^{commit}"], vendor)?
+    if is_exit_zero(tag_out.status) {
+        return "bloodhound-base"
+    }
+    commit.clone()
+}
+
 pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
     let root = resolve_root()?
     let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
@@ -172,17 +207,31 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { 
     if !has_repo {
         let vendor_parent = path_join(root, "vendor")
         std.sys.Fs.make_dir_all(vendor_parent) catch { e => fail BuilderError.Io { path: vendor_parent, message: e.kind.message() } }
-        std.sys.Stdio.eprintln("Cloning Firefox (${tc.firefox_branch}) into $vendor ...")
+        std.sys.Fs.remove_tree(vendor) catch { e => fail BuilderError.Io { path: vendor, message: e.kind.message() } }
+        std.sys.Fs.make_dir_all(vendor) catch { e => fail BuilderError.Io { path: vendor, message: e.kind.message() } }
+
+        let tarball = path_join(vendor_parent, ".firefox-${tc.firefox_commit}.tar.gz")
+        let url = "$FIREFOX_ARCHIVE_BASE_URL/${tc.firefox_commit}.tar.gz"
+        std.sys.Stdio.eprintln("Downloading Firefox (${tc.firefox_commit}) tarball into $vendor ...")
+        run_inherit("curl", ["-fL", "-sS", "-o", tarball.clone(), url], root)?
+        run_inherit("tar", ["-xzf", tarball.clone(), "--strip-components=1", "-C", vendor.clone()], root)?
+        std.sys.Fs.remove(tarball) catch { e => fail BuilderError.Io { path: tarball, message: e.kind.message() } }
+
+        run_inherit("git", ["init", "-q"], vendor)?
+        run_inherit("git", ["add", "-A"], vendor)?
         run_inherit(
             "git",
-            ["clone", "--filter=blob:none", "--no-checkout", "--branch", tc.firefox_branch, FIREFOX_REPO_URL, vendor.clone()],
-            root,
+            ["-c", "user.name=Bloodhound", "-c", "user.email=bloodhound@local", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Base Firefox tree (${tc.firefox_commit})"],
+            vendor,
         )?
-    } else {
-        let dirty = cli.patcher.has_tracked_changes(vendor) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
-        if dirty {
-            fail BuilderError.Patch { message: "vendor/firefox has uncommitted tracked changes; commit or stash before fetch" }
-        }
+        run_inherit("git", ["tag", "-f", "bloodhound-base", "HEAD"], vendor)?
+        std.sys.Stdio.eprintln("Initialized vendor/firefox at pinned commit ${tc.firefox_commit} (tag: bloodhound-base).")
+        return
+    }
+
+    let dirty = cli.patcher.has_tracked_changes(vendor) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    if dirty {
+        fail BuilderError.Patch { message: "vendor/firefox has uncommitted tracked changes; commit or stash before fetch" }
     }
 
     let head_out = run_capture_status("git", ["rev-parse", "HEAD"], vendor)?
@@ -191,9 +240,15 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { 
         return
     }
 
+    let base_out = run_capture_status("git", ["log", "-1", "--format=%s", "bloodhound-base"], vendor)?
+    if is_exit_zero(base_out.status) && base_out.stdout.contains(tc.firefox_commit) {
+        std.sys.Stdio.eprintln("vendor/firefox already initialized from pinned commit ${tc.firefox_commit} (tag: bloodhound-base).")
+        return
+    }
+
     let cat_out = run_capture_status("git", ["cat-file", "-e", "${tc.firefox_commit}^{commit}"], vendor)?
     if !is_exit_zero(cat_out.status) {
-        run_inherit("git", ["fetch", "origin", tc.firefox_commit.clone()], vendor)?
+        fail BuilderError.Config { message: "vendor/firefox does not match pinned commit ${tc.firefox_commit}; remove vendor/firefox and re-run `bloodhound fetch`" }
     }
     run_inherit("git", ["checkout", "--detach", tc.firefox_commit.clone()], vendor)?
     std.sys.Stdio.eprintln("Checked out Firefox commit ${tc.firefox_commit}.")
@@ -218,9 +273,10 @@ pub fn cmd_patch_export() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } f
     let vendor = vendor_dir(root)
     ensure_vendor_exists(vendor)?
     let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
-    let exported = cli.patcher.export_series(vendor, patches_dir(root), tc.firefox_commit) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    let base_ref = resolve_export_base(vendor, tc.firefox_commit)?
+    let exported = cli.patcher.export_series(vendor, patches_dir(root), base_ref.clone()) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
     if exported.is_empty() {
-        std.sys.Stdio.eprintln("No commits ahead of ${tc.firefox_commit} to export.")
+        std.sys.Stdio.eprintln("No commits ahead of $base_ref to export.")
     } else {
         for name in exported {
             std.sys.Stdio.eprintln("exported: $name")
@@ -277,11 +333,18 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
         std.sys.Stdio.eprintln("applied: $name")
     }
 
+    sync_chrome_sources(root, vendor)?
+
     let mozconfig = cli.config.load_and_render_mozconfig(root, mode, cli.config.DEFAULT_TARGET) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
     let mozconfig_path = path_join(vendor, "mozconfig")
     std.sys.write_text(mozconfig_path, mozconfig) catch { e => fail BuilderError.Io { path: mozconfig_path, message: e.kind.message() } }
 
-    run_inherit("./mach", ["build"], vendor)?
+    if mode == cli.config.BuildMode.Artifact {
+        let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+        run_inherit("env", ["MOZ_ARTIFACT_REVISION=${tc.firefox_commit}", "./mach", "build"], vendor)?
+    } else {
+        run_inherit("./mach", ["build"], vendor)?
+    }
 
     let dist_dir = path_join(vendor, "${cli.config.objdir_name(mode)}/dist")
     let app_path = find_app_bundle(dist_dir)?

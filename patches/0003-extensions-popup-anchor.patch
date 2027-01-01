@@ -1,0 +1,86 @@
+From 75eba35b76e6fa9ba484f94bdeda795db71de52d Mon Sep 17 00:00:00 2001
+From: Bloodhound <bloodhound@local>
+Date: Fri, 1 Jan 2027 11:53:58 +0100
+Subject: [PATCH 3/4] extensions popup anchor
+
+
+diff --git a/browser/base/content/browser-addons.js b/browser/base/content/browser-addons.js
+index d380089..95dd636 100644
+--- a/browser/base/content/browser-addons.js
++++ b/browser/base/content/browser-addons.js
+@@ -2167,6 +2167,7 @@ var gUnifiedExtensions = {
+   },
+ 
+   ensureButtonShownBeforeAttachingPanel(panel) {
++    window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true);
+     if (!this.buttonAlwaysVisible && !this._button.open) {
+       // When the panel is anchored to the button, its "open" attribute will be
+       // set, which visually renders as a "button pressed". Until we get there,
+@@ -2180,6 +2181,9 @@ var gUnifiedExtensions = {
+   onButtonOpenChange() {
+     if (this._button.open) {
+       this._buttonShownBeforeButtonOpen = false;
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true);
++    } else {
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
+     }
+     if (!this.buttonAlwaysVisible && !this._button.open) {
+       this.updateButtonVisibility();
+@@ -2802,7 +2806,9 @@ var gUnifiedExtensions = {
+         this.recordButtonTelemetry(reason || "extensions_panel_showing");
+         this.ensureButtonShownBeforeAttachingPanel(panel);
+         PanelMultiView.openPopup(panel, this._button, {
+-          position: "bottomright topright",
++          position: document.getElementById("bloodhound-sidebar")
++            ? "topright topleft"
++            : "bottomright topright",
+           triggerEvent: aEvent,
+         });
+       }
+diff --git a/browser/modules/ExtensionsUI.sys.mjs b/browser/modules/ExtensionsUI.sys.mjs
+index cde0763..6b4c8c6 100644
+--- a/browser/modules/ExtensionsUI.sys.mjs
++++ b/browser/modules/ExtensionsUI.sys.mjs
+@@ -472,7 +472,11 @@ export var ExtensionsUI = {
+         if (topic == "swapping") {
+           return true;
+         }
++        if (topic == "dismissed") {
++          window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
++        }
+         if (topic == "removed") {
++          window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
+           Services.tm.dispatchToMainThread(() => {
+             resolve(false);
+           });
+@@ -507,7 +511,9 @@ export var ExtensionsUI = {
+         // right after the panel opens can't accidentally grant permissions).
+         autofocus: true,
+         popupOptions: {
+-          position: "bottomright topright",
++          position: window?.document?.getElementById("bloodhound-sidebar")
++            ? "topright topleft"
++            : "bottomright topright",
+         },
+         // Pass additional options used internally by the
+         // addon-webext-permissions-notification custom element
+@@ -559,6 +565,7 @@ export var ExtensionsUI = {
+         },
+       ];
+ 
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true);
+       window.PopupNotifications.show(
+         browser,
+         "addon-webext-permissions",
+@@ -574,7 +581,10 @@ export var ExtensionsUI = {
+     });
+ 
+     this.pendingNotifications.set(browser, promise);
+-    promise.finally(() => this.pendingNotifications.delete(browser));
++    promise.finally(() => {
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
++      this.pendingNotifications.delete(browser);
++    });
+     // NOTE: this method is also called from showQuarantineConfirmation and some of its
+     // related test cases (from browser_ext_originControls.js) seem to be hitting a race
+     // if the promise returned requires an additional tick to be resolved.

@@ -1,0 +1,53 @@
+From 6c7d8c37dc63e161eff59e32077d2d33d157a24e Mon Sep 17 00:00:00 2001
+From: Bloodhound <bloodhound@local>
+Date: Fri, 1 Jan 2027 11:53:56 +0100
+Subject: [PATCH 2/4] single toolbar sidebar
+
+
+diff --git a/browser/base/content/browser-box.inc.xhtml b/browser/base/content/browser-box.inc.xhtml
+index 29a9fb7..924d69b 100644
+--- a/browser/base/content/browser-box.inc.xhtml
++++ b/browser/base/content/browser-box.inc.xhtml
+@@ -26,6 +26,22 @@
+     </stack>
+   </vbox>
+   <splitter id="sidebar-splitter" class="chromeclass-extrachrome sidebar-splitter" resizebefore="sibling" resizeafter="none" hidden="true" role="separator" aria-controls="sidebar-box" data-l10n-id="sidebar-resize-splitter"/>
++  <html:div id="bloodhound-sidebar-edge" aria-hidden="true"/>
++  <html:aside id="bloodhound-sidebar" data-mode="expanded" data-revealed="true" data-popup-open="false">
++    <html:div id="bloodhound-sidebar-toolbar">
++      <html:div id="bloodhound-nav-slot"/>
++      <html:div id="bloodhound-urlbar-slot"/>
++      <html:div id="bloodhound-extensions-slot"/>
++    </html:div>
++    <html:div id="bloodhound-essentials" role="list"/>
++    <html:div id="bloodhound-pinned-tabs" role="list"/>
++    <html:div id="bloodhound-tab-list" role="list"/>
++    <html:nav id="bloodhound-workspace-switcher" aria-label="Workspaces"/>
++  </html:aside>
++  <html:div id="bloodhound-quick-switcher" hidden="hidden" role="dialog" aria-label="Quick Switcher">
++    <html:input id="bloodhound-quick-switcher-input" type="search" placeholder="Search tabs and workspaces..."/>
++    <html:div id="bloodhound-quick-switcher-results" role="listbox"/>
++  </html:div>
+   <tabbox id="tabbrowser-tabbox" flex="1" tabcontainer="tabbrowser-tabs">
+     <tabpanels id="tabbrowser-tabpanels" flex="1" selectedIndex="0"/>
+   </tabbox>
+diff --git a/browser/base/content/browser.xhtml b/browser/base/content/browser.xhtml
+index 9df83ef..23c69e9 100644
+--- a/browser/base/content/browser.xhtml
++++ b/browser/base/content/browser.xhtml
+@@ -40,6 +40,7 @@
+     href="chrome://browser/content/usercontext/usercontext.css"
+   />
+   <link rel="stylesheet" href="chrome://browser/skin/" />
++  <link rel="stylesheet" href="chrome://bloodhound/content/bloodhound-sidebar.css" />
+ 
+   <link rel="stylesheet" href="chrome://browser/skin/controlcenter/panel.css" />
+   <link
+@@ -116,6 +117,7 @@
+ 
+   <script src="chrome://browser/content/global-scripts.js"></script>
+   <script src="chrome://browser/content/browser-main.js"></script>
++  <script type="module" src="chrome://bloodhound/content/bloodhound-sidebar.js"></script>
+ </head>
+ <html:body xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul">
+ # All sets except for popupsets (commands, keys, and stringbundles)

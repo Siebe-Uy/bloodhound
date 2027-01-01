@@ -1,0 +1,38 @@
+From e6dad042308ff8abaf7c5faaaae7e45816ac6de9 Mon Sep 17 00:00:00 2001
+From: Bloodhound <bloodhound@local>
+Date: Fri, 1 Jan 2027 11:54:00 +0100
+Subject: [PATCH 4/4] split view tabpanels
+
+
+diff --git a/browser/themes/shared/tabbrowser/content-area.css b/browser/themes/shared/tabbrowser/content-area.css
+index 2e84e99..962cc85 100644
+--- a/browser/themes/shared/tabbrowser/content-area.css
++++ b/browser/themes/shared/tabbrowser/content-area.css
+@@ -445,6 +445,27 @@
+     color-scheme: env(-moz-content-preferred-color-scheme);
+   }
+ 
++  /* Bloodhound flat horizontal Split View (1..=4 native <browser> panes). */
++  &.bloodhound-split-active {
++    display: flex;
++    flex-direction: row;
++    align-items: stretch;
++    width: 100%;
++    height: 100%;
++
++    > [data-bloodhound-split-pane="true"] {
++      display: flex !important;
++      visibility: visible !important;
++      min-width: 0;
++      min-height: 0;
++      box-sizing: border-box;
++    }
++
++    > :not([data-bloodhound-split-pane="true"]):not(.bloodhound-split-divider):not(.deck-selected) {
++      display: none;
++    }
++  }
++
+   .split-view-panel {
+     --panel-min-width: 140px;
+     min-width: var(--panel-min-width);

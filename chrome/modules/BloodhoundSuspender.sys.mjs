@@ -40,16 +40,41 @@ function defaultFindTabByKey(gBrowser, key) {
   return null;
 }
 
+function resolveTimers() {
+  if (
+    typeof globalThis.setInterval === "function" &&
+    typeof globalThis.clearInterval === "function"
+  ) {
+    return {
+      setInterval: (fn, ms) => globalThis.setInterval(fn, ms),
+      clearInterval: (id) => globalThis.clearInterval(id),
+    };
+  }
+  if (typeof globalThis.ChromeUtils?.importESModule === "function") {
+    const timer = globalThis.ChromeUtils.importESModule(
+      "resource://gre/modules/Timer.sys.mjs"
+    );
+    return {
+      setInterval: timer.setInterval,
+      clearInterval: timer.clearInterval,
+    };
+  }
+  return null;
+}
+
 export function createBloodhoundSuspender(deps = {}) {
   const bridge = deps.bridge ?? null;
   const getBrowser = () => deps.gBrowser ?? globalThis.gBrowser ?? null;
   const getIntPref = deps.getIntPref ?? defaultGetIntPref;
   const findTabByKey =
     deps.findTabByKey ?? ((key) => defaultFindTabByKey(getBrowser(), key));
+  const resolvedTimers =
+    deps.setIntervalFn && deps.clearIntervalFn ? null : resolveTimers();
   const setIntervalFn =
-    deps.setIntervalFn ?? ((fn, ms) => globalThis.setInterval(fn, ms));
+    deps.setIntervalFn ??
+    ((fn, ms) => resolvedTimers?.setInterval(fn, ms) ?? null);
   const clearIntervalFn =
-    deps.clearIntervalFn ?? ((id) => globalThis.clearInterval(id));
+    deps.clearIntervalFn ?? ((id) => resolvedTimers?.clearInterval(id));
 
   let timerId = null;
 
