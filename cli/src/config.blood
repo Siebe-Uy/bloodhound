@@ -3,6 +3,87 @@ namespace cli.config
 pub const DEFAULT_TARGET: str = "aarch64-apple-darwin"
 
 @derive(Copy, Eq, Show)
+pub enum HostOs {
+    MacOs
+    Linux
+    Windows
+}
+
+@derive(Copy, Eq, Show)
+pub enum HostArch {
+    Arm64
+    X86_64
+}
+
+@derive(Copy, Eq, Show)
+pub struct HostPlatform {
+    pub os: HostOs
+    pub arch: HostArch
+}
+
+pub fn target_triple(platform: HostPlatform) -> str {
+    match platform.os {
+        HostOs.MacOs => match platform.arch {
+            HostArch.Arm64 => "aarch64-apple-darwin"
+            HostArch.X86_64 => "x86_64-apple-darwin"
+        }
+        HostOs.Linux => match platform.arch {
+            HostArch.Arm64 => "aarch64-unknown-linux-gnu"
+            HostArch.X86_64 => "x86_64-unknown-linux-gnu"
+        }
+        HostOs.Windows => match platform.arch {
+            HostArch.Arm64 => "aarch64-pc-windows-msvc"
+            HostArch.X86_64 => "x86_64-pc-windows-msvc"
+        }
+    }
+}
+
+pub fn shared_lib_filename(os: HostOs) -> str {
+    match os {
+        HostOs.MacOs => "libbloodhound.dylib"
+        HostOs.Linux => "libbloodhound.so"
+        HostOs.Windows => "bloodhound.dll"
+    }
+}
+
+pub fn arch_tag(arch: HostArch) -> str {
+    match arch {
+        HostArch.Arm64 => "arm64"
+        HostArch.X86_64 => "x86_64"
+    }
+}
+
+pub fn platform_tag(platform: HostPlatform) -> str {
+    let os_str = match platform.os {
+        HostOs.MacOs => "macos"
+        HostOs.Linux => "linux"
+        HostOs.Windows => "windows"
+    }
+    "$os_str-${arch_tag(platform.arch)}"
+}
+
+pub fn detect_host_platform() -> HostPlatform needs { std.sys.Env, std.sys.Process } {
+    let win_os = std.os.env("OS") ?? ""
+    if win_os.contains("Windows") {
+        let arch_env = (std.os.env("PROCESSOR_ARCHITECTURE") ?? "").lower()
+        let arch = if arch_env.contains("arm64") { HostArch.Arm64 } else { HostArch.X86_64 }
+        return HostPlatform { os: HostOs.Windows, arch: arch }
+    }
+    let os_cmd = std.sys.command("uname")
+    std.sys.arg(mut os_cmd, "-s")
+    let os_out = std.sys.Process.run_status(os_cmd) catch { _ => return HostPlatform { os: HostOs.MacOs, arch: HostArch.Arm64 } }
+    let os_name = os_out.stdout.trim()
+    let os = if os_name == "Linux" { HostOs.Linux } else { HostOs.MacOs }
+
+    let arch_cmd = std.sys.command("uname")
+    std.sys.arg(mut arch_cmd, "-m")
+    let arch_out = std.sys.Process.run_status(arch_cmd) catch { _ => return HostPlatform { os: os, arch: HostArch.Arm64 } }
+    let m = arch_out.stdout.trim()
+    let arch = if m == "arm64" || m == "aarch64" { HostArch.Arm64 } else { HostArch.X86_64 }
+    HostPlatform { os: os, arch: arch }
+}
+
+@derive(Copy, Eq, Show)
 pub enum BuildMode {
     Artifact
     Release
@@ -256,4 +337,28 @@ test "parse toolchain.toml and reject missing keys or placeholders" {
 
     let bad_tmpl: Result<str, ConfigError> = try render_mozconfig("ac_add_options --enable-artifact-builds\n", BuildMode.Artifact, DEFAULT_TARGET)
     assert(bad_tmpl.is_err())
+}
+
+test "platform target triple, shared lib filename, and platform tag cover all 5 targets" {
+    let mac = HostPlatform { os: HostOs.MacOs, arch: HostArch.Arm64 }
+    let lin_x64 = HostPlatform { os: HostOs.Linux, arch: HostArch.X86_64 }
+    let lin_arm = HostPlatform { os: HostOs.Linux, arch: HostArch.Arm64 }
+    let win_x64 = HostPlatform { os: HostOs.Windows, arch: HostArch.X86_64 }
+    let win_arm = HostPlatform { os: HostOs.Windows, arch: HostArch.Arm64 }
+
+    assert(target_triple(mac) == "aarch64-apple-darwin")
+    assert(target_triple(lin_x64) == "x86_64-unknown-linux-gnu")
+    assert(target_triple(lin_arm) == "aarch64-unknown-linux-gnu")
+    assert(target_triple(win_x64) == "x86_64-pc-windows-msvc")
+    assert(target_triple(win_arm) == "aarch64-pc-windows-msvc")
+
+    assert(shared_lib_filename(HostOs.MacOs) == "libbloodhound.dylib")
+    assert(shared_lib_filename(HostOs.Linux) == "libbloodhound.so")
+    assert(shared_lib_filename(HostOs.Windows) == "bloodhound.dll")
+
+    assert(platform_tag(mac) == "macos-arm64")
+    assert(platform_tag(lin_x64) == "linux-x86_64")
+    assert(platform_tag(lin_arm) == "linux-arm64")
+    assert(platform_tag(win_x64) == "windows-x86_64")
+    assert(platform_tag(win_arm) == "windows-arm64")
 }

@@ -121,25 +121,39 @@ pub fn find_app_bundle(dist_dir: str) -> str needs { std.sys.Fs } fails { Builde
             }
         }
     }
-    if fallback.is_empty() {
-        fail BuilderError.MissingApp { dir: dist_dir.clone() }
+    if !fallback.is_empty() {
+        return fallback
     }
-    fallback
+    let bin_dir = path_join(dist_dir, "bin")
+    let has_bin = std.sys.Fs.exists(bin_dir) catch { e => fail BuilderError.Io { path: bin_dir.clone(), message: e.kind.message() } }
+    if has_bin {
+        return bin_dir
+    }
+    fail BuilderError.MissingApp { dir: dist_dir.clone() }
 }
 
-pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
-    let macos_dir = path_join(app_path, "Contents/MacOS")
-    let dist_dir = path_join(app_path, "Contents/Resources/distribution")
-    let pref_dir = path_join(app_path, "Contents/Resources/defaults/pref")
-    std.sys.Fs.make_dir_all(macos_dir) catch { e => fail BuilderError.Io { path: macos_dir, message: e.kind.message() } }
+pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BuilderError } {
+    let platform = cli.config.detect_host_platform()
+    let lib_name = cli.config.shared_lib_filename(platform.os)
+    let is_macos = platform.os == cli.config.HostOs.MacOs
+
+    let bin_dir = if is_macos { path_join(app_path, "Contents/MacOS") } else { app_path.clone() }
+    let res_dir = if is_macos { path_join(app_path, "Contents/Resources") } else { app_path.clone() }
+    let dist_dir = path_join(res_dir, "distribution")
+    let pref_dir = path_join(res_dir, "defaults/pref")
+    std.sys.Fs.make_dir_all(bin_dir) catch { e => fail BuilderError.Io { path: bin_dir, message: e.kind.message() } }
     std.sys.Fs.make_dir_all(dist_dir) catch { e => fail BuilderError.Io { path: dist_dir, message: e.kind.message() } }
     std.sys.Fs.make_dir_all(pref_dir) catch { e => fail BuilderError.Io { path: pref_dir, message: e.kind.message() } }
 
-    let dylib_src = path_join(root, "build/libbloodhound.dylib")
-    let dylib_dst = path_join(macos_dir, "libbloodhound.dylib")
+    let dylib_src = path_join(path_join(root, "build"), lib_name.clone())
+    let dylib_dst = path_join(bin_dir, lib_name)
     copy_file_atomic(dylib_src, dylib_dst)?
-    run_inherit("chmod", ["755", dylib_dst.clone()], root)?
-    run_inherit("codesign", ["--force", "-s", "-", dylib_dst], root)?
+    if is_macos {
+        run_inherit("chmod", ["755", dylib_dst.clone()], root)?
+        run_inherit("codesign", ["--force", "-s", "-", dylib_dst], root)?
+    } else if platform.os == cli.config.HostOs.Linux {
+        run_inherit("chmod", ["755", dylib_dst], root)?
+    }
 
     let policies_src = path_join(root, "config/policies.json")
     let policies_text = std.sys.Fs.read_text(policies_src) catch {
@@ -162,20 +176,31 @@ pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMod
     let version_dst = path_join(pref_dir, "bloodhound-version.js")
     std.sys.Fs.write_atomic(version_dst, std.bytes.of_str(version_js).view_of()) catch { e => fail BuilderError.Io { path: version_dst, message: e.kind.message() } }
 
-    let swap_src = path_join(root, "scripts/bloodhound-apply-update.sh")
-    let swap_dst = path_join(app_path, "Contents/Resources/bloodhound-apply-update.sh")
-    copy_file_atomic(swap_src, swap_dst)?
-    run_inherit("chmod", ["755", swap_dst], root)?
+    if is_macos {
+        let swap_src = path_join(root, "scripts/bloodhound-apply-update.sh")
+        let swap_dst = path_join(res_dir, "bloodhound-apply-update.sh")
+        copy_file_atomic(swap_src, swap_dst)?
+        run_inherit("chmod", ["755", swap_dst], root)?
 
-    // Remove Firefox's stock Assets.car so macOS renders Bloodhound's firefox.icns.
-    let assets_car = path_join(app_path, "Contents/Resources/Assets.car")
-    let has_assets_car = std.sys.Fs.exists(assets_car) catch { e => fail BuilderError.Io { path: assets_car.clone(), message: e.kind.message() } }
-    if has_assets_car {
-        std.sys.Fs.remove(assets_car) catch { e => fail BuilderError.Io { path: assets_car, message: e.kind.message() } }
-    }
+        // Remove Firefox's stock Assets.car so macOS renders Bloodhound's firefox.icns.
+        let assets_car = path_join(res_dir, "Assets.car")
+        let has_assets_car = std.sys.Fs.exists(assets_car) catch { e => fail BuilderError.Io { path: assets_car.clone(), message: e.kind.message() } }
+        if has_assets_car {
+            std.sys.Fs.remove(assets_car) catch { e => fail BuilderError.Io { path: assets_car, message: e.kind.message() } }
+        }
 
-    if mode == cli.config.BuildMode.Release {
-        run_inherit("codesign", ["--force", "--deep", "-s", "-", app_path.clone()], root)?
+        if mode == cli.config.BuildMode.Release {
+            run_inherit("codesign", ["--force", "--deep", "-s", "-", app_path.clone()], root)?
+        }
+    } else if platform.os == cli.config.HostOs.Linux {
+        let swap_src = path_join(root, "scripts/bloodhound-apply-update-linux.sh")
+        let swap_dst = path_join(res_dir, "bloodhound-apply-update-linux.sh")
+        copy_file_atomic(swap_src, swap_dst)?
+        run_inherit("chmod", ["755", swap_dst], root)?
+    } else {
+        let swap_src = path_join(root, "scripts/bloodhound-apply-update.ps1")
+        let swap_dst = path_join(res_dir, "bloodhound-apply-update.ps1")
+        copy_file_atomic(swap_src, swap_dst)?
     }
 }
 
@@ -284,8 +309,9 @@ pub fn check_fetch_checkout_guard(vendor: str, target_commit: str) needs { std.s
     }
 }
 
-pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
     let root = resolve_root()?
+    let platform = cli.config.detect_host_platform()
     let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
     let vendor = vendor_dir(root)
     let git_dir = path_join(vendor, ".git")
@@ -306,11 +332,10 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { 
         std.sys.Stdio.eprintln("Downloading Firefox (${tc.firefox_commit}) tarball into $vendor ...")
         run_inherit("curl", ["-fL", "-sS", "-o", tarball.clone(), url], root)?
 
-        let sha_out = run_capture("shasum", ["-a", "256", tarball.clone()], root) catch { e => {
+        let actual_sha = sha256_file(root, tarball.clone(), platform.os) catch { e => {
             let _ = try std.sys.Fs.remove(tarball)
             fail e
         } }
-        let actual_sha = sha_out.split(" ")[0].trim()
         if actual_sha != expected_sha {
             let _ = try std.sys.Fs.remove(tarball)
             fail BuilderError.Config { message: "Firefox tarball SHA-256 mismatch: expected $expected_sha, got $actual_sha" }
@@ -412,22 +437,26 @@ pub fn cmd_patch_status() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } f
     }
 }
 
-pub fn cmd_build_core() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+pub fn cmd_build_core() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
     let root = resolve_root()?
+    let platform = cli.config.detect_host_platform()
+    let lib_name = cli.config.shared_lib_filename(platform.os)
     let build_dir = path_join(root, "build")
     std.sys.Fs.make_dir_all(build_dir) catch { e => fail BuilderError.Io { path: build_dir, message: e.kind.message() } }
     let header_path = path_join(build_dir, "bloodhound.h")
-    let dylib_path = path_join(build_dir, "libbloodhound.dylib")
+    let dylib_path = path_join(build_dir, lib_name.clone())
     run_inherit(
         "blood",
         ["build", "core", "--emit", "cdylib", "--emit-header", header_path, "-o", dylib_path],
         root,
     )?
-    std.sys.Stdio.eprintln("Built build/libbloodhound.dylib and build/bloodhound.h.")
+    std.sys.Stdio.eprintln("Built build/$lib_name and build/bloodhound.h.")
 }
 
-pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
     let root = resolve_root()?
+    let platform = cli.config.detect_host_platform()
+    let target = cli.config.target_triple(platform)
     cmd_build_core()?
 
     let vendor = vendor_dir(root)
@@ -441,15 +470,23 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     sync_chrome_sources(root, vendor)?
     sync_branding_sources(root, vendor)?
 
-    let mozconfig = cli.config.load_and_render_mozconfig(root, mode, cli.config.DEFAULT_TARGET) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let mozconfig = cli.config.load_and_render_mozconfig(root, mode, target) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
     let mozconfig_path = path_join(vendor, "mozconfig")
     std.sys.write_text(mozconfig_path, mozconfig) catch { e => fail BuilderError.Io { path: mozconfig_path, message: e.kind.message() } }
 
     if mode == cli.config.BuildMode.Artifact {
         let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
-        run_inherit("env", ["MOZ_ARTIFACT_REVISION=${tc.firefox_commit}", "./mach", "build"], vendor)?
+        if platform.os == cli.config.HostOs.Windows {
+            run_inherit("python3", ["mach", "build"], vendor)?
+        } else {
+            run_inherit("env", ["MOZ_ARTIFACT_REVISION=${tc.firefox_commit}", "./mach", "build"], vendor)?
+        }
     } else {
-        run_inherit("./mach", ["build"], vendor)?
+        if platform.os == cli.config.HostOs.Windows {
+            run_inherit("python3", ["mach", "build"], vendor)?
+        } else {
+            run_inherit("./mach", ["build"], vendor)?
+        }
     }
 
     let dist_dir = path_join(vendor, "${cli.config.objdir_name(mode)}/dist")
@@ -458,47 +495,118 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     std.sys.Stdio.eprintln("Installed Bloodhound assets into $app_path.")
 }
 
-priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
-    let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
-    let version = tc.bloodhound_version.trim()
-    let out_dir = path_join(root, "build/dist")
-    let staging_dir = path_join(out_dir, "staging")
-    let dmg_root = path_join(out_dir, "dmg-root")
-    let staged_app = path_join(staging_dir, "Bloodhound.app")
-
-    std.sys.Fs.remove_tree(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir.clone(), message: e.kind.message() } }
-    std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
-    std.sys.Fs.make_dir_all(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir.clone(), message: e.kind.message() } }
-    std.sys.Fs.make_dir_all(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
-
-    run_inherit("cp", ["-R", app_path.clone(), staged_app.clone()], root)?
-    run_inherit("codesign", ["--force", "--deep", "-s", "-", staged_app.clone()], root)?
-    run_inherit("codesign", ["--verify", "--deep", "--strict", staged_app.clone()], root)?
-
-    let tar_name = "Bloodhound-$version-macos-arm64.tar.gz"
-    let dmg_name = "Bloodhound-$version-macos-arm64.dmg"
-    let tar_path = path_join(out_dir, tar_name.clone())
-    let dmg_path = path_join(out_dir, dmg_name.clone())
-
-    run_inherit("env", ["COPYFILE_DISABLE=1", "tar", "-czf", tar_path.clone(), "-C", staging_dir.clone(), "Bloodhound.app"], root)?
-
-    let dmg_app = path_join(dmg_root, "Bloodhound.app")
-    run_inherit("cp", ["-R", staged_app.clone(), dmg_app], root)?
-    run_inherit("ln", ["-s", "/Applications", path_join(dmg_root, "Applications")], root)?
-    run_inherit("hdiutil", ["create", "-volname", "Bloodhound", "-srcfolder", dmg_root.clone(), "-ov", "-format", "UDZO", dmg_path.clone()], root)?
-
-    let tar_sha = run_capture("shasum", ["-a", "256", tar_path.clone()], root)?.split(" ")[0].trim().clone()
-    let dmg_sha = run_capture("shasum", ["-a", "256", dmg_path.clone()], root)?.split(" ")[0].trim().clone()
-    let sums_content = "$tar_sha  $tar_name\n$dmg_sha  $dmg_name\n"
-    let sums_path = path_join(out_dir, "SHA256SUMS.txt")
-    std.sys.Fs.write_atomic(sums_path, std.bytes.of_str(sums_content).view_of()) catch { e => fail BuilderError.Io { path: sums_path, message: e.kind.message() } }
-
-    std.sys.Fs.remove_tree(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir, message: e.kind.message() } }
-    std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root, message: e.kind.message() } }
-    std.sys.Stdio.eprintln("Packaged release artifacts in $out_dir: $tar_name, $dmg_name, SHA256SUMS.txt")
+priv fn sha256_file(root: str, file_path: str, os: cli.config.HostOs) -> str needs { std.sys.Process } fails { BuilderError } {
+    match os {
+        cli.config.HostOs.MacOs => run_capture("shasum", ["-a", "256", file_path.clone()], root)?.split(" ")[0].trim().clone()
+        cli.config.HostOs.Linux => run_capture("sha256sum", [file_path.clone()], root)?.split(" ")[0].trim().clone()
+        cli.config.HostOs.Windows => {
+            let ps = "(Get-FileHash -Algorithm SHA256 -LiteralPath '$file_path').Hash.ToLower()"
+            run_capture("powershell", ["-NoProfile", "-Command", ps], root)?.trim().clone()
+        }
+    }
 }
 
-pub fn cmd_package_mode(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
+    let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let version = tc.bloodhound_version.trim()
+    let platform = cli.config.detect_host_platform()
+    let ptag = cli.config.platform_tag(platform)
+    let arch_str = cli.config.arch_tag(platform.arch)
+    let out_dir = path_join(root, "build/dist")
+    let staging_dir = path_join(out_dir, "staging")
+
+    std.sys.Fs.remove_tree(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir.clone(), message: e.kind.message() } }
+    std.sys.Fs.make_dir_all(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir.clone(), message: e.kind.message() } }
+
+    let sums_content = ""
+    if platform.os == cli.config.HostOs.MacOs {
+        let dmg_root = path_join(out_dir, "dmg-root")
+        let staged_app = path_join(staging_dir, "Bloodhound.app")
+        std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
+        std.sys.Fs.make_dir_all(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
+
+        run_inherit("cp", ["-R", app_path.clone(), staged_app.clone()], root)?
+        run_inherit("codesign", ["--force", "--deep", "-s", "-", staged_app.clone()], root)?
+        run_inherit("codesign", ["--verify", "--deep", "--strict", staged_app.clone()], root)?
+
+        let tar_name = "Bloodhound-$version-$ptag.tar.gz"
+        let dmg_name = "Bloodhound-$version-$ptag.dmg"
+        let tar_path = path_join(out_dir, tar_name.clone())
+        let dmg_path = path_join(out_dir, dmg_name.clone())
+
+        run_inherit("env", ["COPYFILE_DISABLE=1", "tar", "-czf", tar_path.clone(), "-C", staging_dir.clone(), "Bloodhound.app"], root)?
+
+        let dmg_app = path_join(dmg_root, "Bloodhound.app")
+        run_inherit("cp", ["-R", staged_app.clone(), dmg_app], root)?
+        run_inherit("ln", ["-s", "/Applications", path_join(dmg_root, "Applications")], root)?
+        run_inherit("hdiutil", ["create", "-volname", "Bloodhound", "-srcfolder", dmg_root.clone(), "-ov", "-format", "UDZO", dmg_path.clone()], root)?
+
+        let tar_sha = sha256_file(root, tar_path, platform.os)?
+        let dmg_sha = sha256_file(root, dmg_path, platform.os)?
+        sums_content = "$tar_sha  $tar_name\n$dmg_sha  $dmg_name\n"
+        std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root, message: e.kind.message() } }
+    } else if platform.os == cli.config.HostOs.Linux {
+        let staged_dir = path_join(staging_dir, "bloodhound")
+        run_inherit("cp", ["-R", app_path.clone(), staged_dir.clone()], root)?
+
+        let tar_name = "Bloodhound-$version-$ptag.tar.gz"
+        let tar_path = path_join(out_dir, tar_name.clone())
+        run_inherit("tar", ["-czf", tar_path.clone(), "-C", staging_dir.clone(), "bloodhound"], root)?
+        let tar_sha = sha256_file(root, tar_path, platform.os)?
+        sums_content = "$tar_sha  $tar_name\n"
+
+        run_inherit("sh", [path_join(root, "scripts/package-linux-appimage.sh"), version.clone(), arch_str.clone(), staged_dir.clone(), out_dir.clone()], root)?
+        let ai_name = "Bloodhound-$version-$ptag.AppImage"
+        let ai_path = path_join(out_dir, ai_name.clone())
+        let has_ai = std.sys.Fs.exists(ai_path) catch { _ => false }
+        if has_ai {
+            let ai_sha = sha256_file(root, ai_path, platform.os)?
+            sums_content = "${sums_content}$ai_sha  $ai_name\n"
+        }
+
+        run_inherit("sh", [path_join(root, "scripts/package-linux-deb.sh"), version.clone(), arch_str.clone(), staged_dir, out_dir.clone()], root)?
+        let deb_name = "Bloodhound-$version-$ptag.deb"
+        let deb_path = path_join(out_dir, deb_name.clone())
+        let has_deb = std.sys.Fs.exists(deb_path) catch { _ => false }
+        if has_deb {
+            let deb_sha = sha256_file(root, deb_path, platform.os)?
+            sums_content = "${sums_content}$deb_sha  $deb_name\n"
+        }
+    } else {
+        let staged_dir = path_join(staging_dir, "Bloodhound")
+        let cp_ps = "Copy-Item -LiteralPath '$app_path' -Destination '$staged_dir' -Recurse -Force"
+        run_inherit("powershell", ["-NoProfile", "-Command", cp_ps], root)?
+
+        let zip_name = "Bloodhound-$version-$ptag.zip"
+        let zip_path = path_join(out_dir, zip_name.clone())
+        let zip_ps = "Compress-Archive -Path '$staged_dir' -DestinationPath '$zip_path' -Force"
+        run_inherit("powershell", ["-NoProfile", "-Command", zip_ps], root)?
+        let zip_sha = sha256_file(root, zip_path, platform.os)?
+        sums_content = "$zip_sha  $zip_name\n"
+
+        let exe_name = "Bloodhound-$version-$ptag-setup.exe"
+        let exe_path = path_join(out_dir, exe_name.clone())
+        let nsi_path = path_join(root, "scripts/bloodhound-installer.nsi")
+        let nsis_res = run_capture_status("makensis", ["/DAPP_VERSION=$version", "/DSOURCE_DIR=$staged_dir", "/DOUT_FILE=$exe_path", nsi_path], root)?
+        if is_exit_zero(nsis_res.status) {
+            let has_exe = std.sys.Fs.exists(exe_path) catch { _ => false }
+            if has_exe {
+                let exe_sha = sha256_file(root, exe_path, platform.os)?
+                sums_content = "${sums_content}$exe_sha  $exe_name\n"
+            }
+        }
+    }
+
+    let sums_path = path_join(out_dir, "SHA256SUMS.txt")
+    let sums_platform_path = path_join(out_dir, "SHA256SUMS-$ptag.txt")
+    std.sys.Fs.write_atomic(sums_path, std.bytes.of_str(sums_content.clone()).view_of()) catch { e => fail BuilderError.Io { path: sums_path, message: e.kind.message() } }
+    std.sys.Fs.write_atomic(sums_platform_path, std.bytes.of_str(sums_content).view_of()) catch { e => fail BuilderError.Io { path: sums_platform_path, message: e.kind.message() } }
+
+    std.sys.Fs.remove_tree(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir, message: e.kind.message() } }
+    std.sys.Stdio.eprintln("Packaged release artifacts for $ptag in $out_dir.")
+}
+
+pub fn cmd_package_mode(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
     let root = resolve_root()?
     let vendor = vendor_dir(root)
     let dist_dir = path_join(vendor, "${cli.config.objdir_name(mode)}/dist")
@@ -506,7 +614,7 @@ pub fn cmd_package_mode(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.
     package_app_bundle(root, app_path)?
 }
 
-pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
     let root = resolve_root()?
     let vendor = vendor_dir(root)
     let release_dist = path_join(vendor, "objdir-release/dist")
@@ -515,8 +623,9 @@ pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails 
     package_app_bundle(root, app_path)?
 }
 
-pub fn cmd_run() needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
+pub fn cmd_run() needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BuilderError } {
     let root = resolve_root()?
+    let platform = cli.config.detect_host_platform()
     let vendor = vendor_dir(root)
     let artifact_dist = path_join(vendor, "objdir-artifact/dist")
     let release_dist = path_join(vendor, "objdir-release/dist")
@@ -525,7 +634,19 @@ pub fn cmd_run() needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
     let profile_dir = path_join(root, "profiles/dev")
     std.sys.Fs.make_dir_all(profile_dir) catch { e => fail BuilderError.Io { path: profile_dir, message: e.kind.message() } }
 
-    run_inherit("open", ["-n", "-a", app_path, "--args", "-no-remote", "-profile", profile_dir], root)?
+    if platform.os == cli.config.HostOs.MacOs {
+        run_inherit("open", ["-n", "-a", app_path, "--args", "-no-remote", "-profile", profile_dir], root)?
+    } else if platform.os == cli.config.HostOs.Linux {
+        let bh_bin = path_join(app_path, "bloodhound")
+        let has_bh = std.sys.Fs.exists(bh_bin) catch { _ => false }
+        let exe = if has_bh { bh_bin } else { path_join(app_path, "firefox") }
+        run_inherit(exe, ["-no-remote", "-profile", profile_dir], root)?
+    } else {
+        let bh_exe = path_join(app_path, "bloodhound.exe")
+        let has_bh = std.sys.Fs.exists(bh_exe) catch { _ => false }
+        let exe = if has_bh { bh_exe } else { path_join(app_path, "firefox.exe") }
+        run_inherit(exe, ["-no-remote", "-profile", profile_dir], root)?
+    }
 }
 
 pub fn cmd_clean() needs { std.sys.Fs, std.sys.Stdio } fails { BuilderError } {
