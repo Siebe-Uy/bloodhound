@@ -4,3 +4,4 @@ blood_commit = "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
 
 firefox_branch = "release"
 firefox_commit = "c5db010961ea007d5417661964fa5ed3c870bd4c"
+firefox_tarball_sha256 = "65a64f2e882b4c6c871f786a6ed4fed3ef5b87064d68bbc8831588b328a5c6ab"

@@ -1,11 +1,12 @@
-From 6c7d8c37dc63e161eff59e32077d2d33d157a24e Mon Sep 17 00:00:00 2001
+From 0e9bc9ff2e35876ae674acc1a3e2056160d91852 Mon Sep 17 00:00:00 2001
 From: Bloodhound <bloodhound@local>
-Date: Fri, 1 Jan 2027 11:53:56 +0100
+Date: Fri, 1 Jan 2027 12:01:27 +0100
 Subject: [PATCH 2/4] single toolbar sidebar
 
+Bloodhound-Patch: 0002-single-toolbar-sidebar.patch
 
 diff --git a/browser/base/content/browser-box.inc.xhtml b/browser/base/content/browser-box.inc.xhtml
-index 29a9fb7..924d69b 100644
+index 29a9fb72447..924d69b8837 100644
 --- a/browser/base/content/browser-box.inc.xhtml
 +++ b/browser/base/content/browser-box.inc.xhtml
 @@ -26,6 +26,22 @@
@@ -32,7 +33,7 @@ index 29a9fb7..924d69b 100644
      <tabpanels id="tabbrowser-tabpanels" flex="1" selectedIndex="0"/>
    </tabbox>
 diff --git a/browser/base/content/browser.xhtml b/browser/base/content/browser.xhtml
-index 9df83ef..23c69e9 100644
+index 9df83ef653e..23c69e9fb38 100644
 --- a/browser/base/content/browser.xhtml
 +++ b/browser/base/content/browser.xhtml
 @@ -40,6 +40,7 @@

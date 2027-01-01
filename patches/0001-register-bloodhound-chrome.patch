@@ -1,12 +1,13 @@
-From ef204f851f4dae6a61d48362c1589cfb9def30f2 Mon Sep 17 00:00:00 2001
+From 99636b273a9d87f0eecc9e66d6797ab18fff6e0e Mon Sep 17 00:00:00 2001
 From: Bloodhound <bloodhound@local>
-Date: Fri, 1 Jan 2027 11:53:28 +0100
+Date: Fri, 1 Jan 2027 12:01:26 +0100
 Subject: [PATCH 1/4] register bloodhound chrome
 
+Bloodhound-Patch: 0001-register-bloodhound-chrome.patch
 
 diff --git a/browser/components/bloodhound/moz.build b/browser/components/bloodhound/moz.build
 new file mode 100644
-index 0000000..527b359
+index 00000000000..527b359d11f
 --- /dev/null
 +++ b/browser/components/bloodhound/moz.build
 @@ -0,0 +1,5 @@
@@ -16,7 +17,7 @@ index 0000000..527b359
 +
 +JAR_MANIFESTS += ["jar.mn"]
 diff --git a/browser/components/moz.build b/browser/components/moz.build
-index f9ac509..927b401 100644
+index f9ac5091651..927b4017761 100644
 --- a/browser/components/moz.build
 +++ b/browser/components/moz.build
 @@ -29,6 +29,7 @@ DIRS += [
@@ -27,20 +28,3 @@ index f9ac509..927b401 100644
      "contentanalysis",
      "contextualidentity",
      "controlcenter",
-diff --git a/browser/installer/package-manifest.in b/browser/installer/package-manifest.in
-index 04bd235..1c7343a 100644
---- a/browser/installer/package-manifest.in
-+++ b/browser/installer/package-manifest.in
-@@ -473,3 +473,12 @@ bin/libfreebl_64int_3.so
- #if defined(BUILT_BY_MOZILLA)
- @RESPATH@/distribution/*
- #endif
-+
-+; Bloodhound native core, hardening policy, and default preferences
-+#ifdef XP_MACOSX
-+#ifdef BLOODHOUND_PACKAGED
-+@BINPATH@/libbloodhound.dylib
-+@RESPATH@/distribution/policies.json
-+@RESPATH@/defaults/pref/bloodhound-prefs.js
-+#endif
-+#endif

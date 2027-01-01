@@ -33,7 +33,11 @@ function defaultFindTabByKey(gBrowser, key) {
   const ss = globalThis.SessionStore;
   const tabs = gBrowser?.tabs ?? [];
   for (const tab of tabs) {
-    if (ss?.getTabValue?.(tab, TAB_KEY_ATTR) === key) {
+    const val =
+      typeof ss?.getCustomTabValue === "function"
+        ? ss.getCustomTabValue(tab, TAB_KEY_ATTR)
+        : ss?.getTabValue?.(tab, TAB_KEY_ATTR);
+    if (val === key) {
       return tab;
     }
   }

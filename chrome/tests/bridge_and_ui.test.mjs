@@ -26,6 +26,9 @@ import {
 import {
   SIDEBAR_COMPACT_PREF,
   createSidebarController,
+  mountSingleToolbarSlots,
+  observeExtensionToolbarWidgets,
+  wireWindowLifecycle,
 } from "../content/bloodhound-sidebar.js";
 
 function createMockCtypes({
@@ -400,9 +403,13 @@ class FakeElement {
 }
 
 function createFakeDocument(elementsById = {}) {
+  const emitter = new FakeElement("#document");
   return {
     getElementById: (id) => elementsById[id] ?? null,
     createElement: (tag) => new FakeElement(tag),
+    addEventListener: (type, fn) => emitter.addEventListener(type, fn),
+    removeEventListener: (type, fn) => emitter.removeEventListener(type, fn),
+    dispatchEvent: (event) => emitter.dispatchEvent(event),
   };
 }
 
@@ -961,5 +968,198 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(sidebar.getAttribute("data-mode"), "expanded");
 
     controller.destroy();
+  });
+
+  it("renders tab list with active/audible/discarded indicators, close, new tab, and pins notification-popup", () => {
+    const sidebar = new FakeElement("vbox", "bloodhound-sidebar");
+    const tabList = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-tab-list": tabList,
+    });
+    const win = new FakeElement("window");
+    const controller = createSidebarController({
+      document: doc,
+      window: win,
+      getBoolPref: (name, fallback) =>
+        name === SIDEBAR_COMPACT_PREF ? true : fallback,
+    });
+    controller.init();
+
+    // #notification-popup keeps compact sidebar revealed until popuphidden
+    doc.dispatchEvent({ type: "popupshowing", target: { id: "notification-popup" } });
+    assert.equal(sidebar.getAttribute("data-popup-open"), "true");
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    doc.dispatchEvent({ type: "popuphidden", target: { id: "notification-popup" } });
+    assert.equal(sidebar.getAttribute("data-popup-open"), "false");
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    const selected = [];
+    const closed = [];
+    let newTabs = 0;
+    controller.renderTabList(
+      [
+        { key: "t1", title: "Music", url: "https://m.example", audible: true, discarded: false },
+        { key: "t2", title: "Old", url: "https://o.example", audible: false, discarded: true },
+      ],
+      {
+        activeKey: "t1",
+        onSelect: (tab) => selected.push(tab.key),
+        onClose: (tab) => closed.push(tab.key),
+        onNewTab: () => {
+          newTabs += 1;
+        },
+      }
+    );
+
+    assert.equal(tabList.children.length, 3); // 2 tab rows + "+ New Tab"
+    assert.equal(tabList.children[0].getAttribute("data-active"), "true");
+    assert.equal(tabList.children[0].getAttribute("data-audible"), "true");
+    assert.equal(tabList.children[0].children[0].getAttribute("aria-current"), "true");
+    assert.match(tabList.children[0].children[0].textContent, /♪/);
+    assert.equal(tabList.children[1].getAttribute("data-discarded"), "true");
+    assert.match(tabList.children[1].children[0].textContent, /zzz/);
+
+    tabList.children[0].children[0].dispatchEvent({ type: "click" });
+    tabList.children[1].children[1].dispatchEvent({ type: "click" });
+    tabList.children[2].dispatchEvent({ type: "click" });
+    assert.deepEqual(selected, ["t1"]);
+    assert.deepEqual(closed, ["t2"]);
+    assert.equal(newTabs, 1);
+
+    controller.destroy();
+  });
+
+  it("moves existing and newly added extension toolbar buttons into #bloodhound-extensions-slot", () => {
+    const navSlot = new FakeElement("div", "bloodhound-nav-slot");
+    const urlbarSlot = new FakeElement("div", "bloodhound-urlbar-slot");
+    const extSlot = new FakeElement("div", "bloodhound-extensions-slot");
+    const navTarget = new FakeElement("hbox", "nav-bar-customization-target");
+    const backBtn = new FakeElement("toolbarbutton", "back-button");
+    const fwdBtn = new FakeElement("toolbarbutton", "forward-button");
+    const stopBtn = new FakeElement("toolbaritem", "stop-reload-button");
+    const urlbar = new FakeElement("toolbaritem", "urlbar-container");
+    const unifiedBtn = new FakeElement("toolbarbutton", "unified-extensions-button");
+    const ublockBtn = new FakeElement("toolbarbutton", "ublock0_raymondhill_net-browser-action");
+    navTarget.appendChild(ublockBtn);
+
+    const doc = createFakeDocument({
+      "bloodhound-nav-slot": navSlot,
+      "bloodhound-urlbar-slot": urlbarSlot,
+      "bloodhound-extensions-slot": extSlot,
+      "nav-bar-customization-target": navTarget,
+      "back-button": backBtn,
+      "forward-button": fwdBtn,
+      "stop-reload-button": stopBtn,
+      "urlbar-container": urlbar,
+      "unified-extensions-button": unifiedBtn,
+    });
+
+    mountSingleToolbarSlots(doc);
+    assert.equal(navSlot.children.length, 3);
+    assert.equal(urlbarSlot.children[0], urlbar);
+    assert.equal(extSlot.children[0], unifiedBtn);
+    assert.equal(extSlot.children[1], ublockBtn);
+
+    let observerCb = null;
+    let disconnected = false;
+    class FakeObserver {
+      constructor(cb) {
+        observerCb = cb;
+      }
+      observe() {}
+      disconnect() {
+        disconnected = true;
+      }
+    }
+    const stop = observeExtensionToolbarWidgets(doc, { MutationObserverImpl: FakeObserver });
+    const darkReaderBtn = new FakeElement("toolbarbutton", "addon_darkreader_org-browser-action");
+    navTarget.appendChild(darkReaderBtn);
+    observerCb([{ addedNodes: [darkReaderBtn] }]);
+    assert.equal(extSlot.children[2], darkReaderBtn);
+    stop();
+    assert.equal(disconnected, true);
+  });
+
+  it("forwards TabOpen, TabClose, TabSelect, TabAttrModified, and SSWindowStateReady with debounced save", () => {
+    const tabContainer = new FakeElement("tabs");
+    const win = new FakeElement("window");
+    const calls = [];
+    let saves = 0;
+    let nextTimerId = 1;
+    const timers = new Map();
+    const gBrowser = { tabContainer, selectedTab: null };
+    const tabA = { key: "k-a" };
+    const tabB = { key: "k-b" };
+    let splitPanes = ["k-a", "k-c"];
+    const workspaces = {
+      getTabKey: (t) => t?.key ?? "",
+      syncTab: (t, wid) => calls.push(["syncTab", t.key, wid]),
+      handleTabClose: (t) => calls.push(["closeTab", t.key]),
+      reconcileContainers: () => calls.push(["reconcileContainers"]),
+      reconcileWindowTabs: (wid) => calls.push(["reconcileWindowTabs", wid]),
+    };
+    const splitView = {
+      getState: () => ({ panes: [...splitPanes] }),
+      removePane: (k) => {
+        calls.push(["removePane", k]);
+        splitPanes = splitPanes.filter((p) => p !== k);
+      },
+      focusPane: (k) => calls.push(["focusPane", k]),
+      dissolve: () => {
+        calls.push(["dissolve"]);
+        splitPanes = [];
+      },
+    };
+    const bridge = {
+      isReady: true,
+      saveState: () => {
+        saves += 1;
+      },
+    };
+    let renders = 0;
+    const lifecycle = wireWindowLifecycle({
+      gBrowser,
+      window: win,
+      windowId: 9,
+      workspaces,
+      splitView,
+      bridge,
+      onRender: () => {
+        renders += 1;
+      },
+      saveDebounceMs: 500,
+      setTimeoutFn: (fn) => {
+        const id = nextTimerId++;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimeoutFn: (id) => timers.delete(id),
+    });
+
+    tabContainer.dispatchEvent({ type: "TabOpen", target: tabA });
+    tabContainer.dispatchEvent({ type: "TabAttrModified", target: tabA });
+    tabContainer.dispatchEvent({ type: "TabSelect", target: tabA });
+    tabContainer.dispatchEvent({ type: "TabSelect", target: tabB }); // outside split -> dissolve
+    tabContainer.dispatchEvent({ type: "TabClose", target: tabA });
+    win.dispatchEvent({ type: "SSWindowStateReady" });
+
+    assert.equal(renders, 6);
+    assert.ok(calls.some((c) => c[0] === "syncTab" && c[1] === "k-a" && c[2] === 9));
+    assert.ok(calls.some((c) => c[0] === "focusPane" && c[1] === "k-a"));
+    assert.ok(calls.some((c) => c[0] === "dissolve"));
+    assert.ok(calls.some((c) => c[0] === "closeTab" && c[1] === "k-a"));
+    assert.ok(calls.some((c) => c[0] === "reconcileContainers"));
+    assert.ok(calls.some((c) => c[0] === "reconcileWindowTabs" && c[1] === 9));
+
+    // Debounced: only 1 pending timer fires 1 save
+    assert.equal(timers.size, 1);
+    assert.equal(saves, 0);
+    for (const fn of timers.values()) {
+      fn();
+    }
+    assert.equal(saves, 1);
+
+    lifecycle.dispose();
   });
 });

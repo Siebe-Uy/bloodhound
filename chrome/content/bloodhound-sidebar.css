@@ -161,6 +161,80 @@
   min-height: 0;
 }
 
+.bloodhound-tab-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+}
+
+.bloodhound-tab-row[data-active="true"] {
+  background: var(--bh-surface-active);
+}
+
+.bloodhound-tab-row[data-discarded="true"] .bloodhound-tab-item {
+  opacity: 0.65;
+}
+
+.bloodhound-tab-item {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bh-fg);
+  font-size: 12px;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bloodhound-tab-item:hover {
+  background: var(--bh-surface-hover);
+}
+
+.bloodhound-tab-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.bloodhound-tab-close {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--bh-fg);
+  cursor: pointer;
+}
+
+.bloodhound-tab-close:hover {
+  background: var(--bh-surface-hover);
+}
+
+.bloodhound-new-tab-button {
+  margin-top: 4px;
+  padding: 5px 8px;
+  border: 1px dashed var(--bh-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bh-fg);
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bloodhound-new-tab-button:hover {
+  background: var(--bh-surface-hover);
+}
+
 #bloodhound-workspace-switcher {
   display: flex;
   align-items: center;
@@ -201,6 +275,11 @@
 }
 
 #tabbrowser-tabpanels.bloodhound-split-active > [data-bloodhound-split-pane="true"] {
+  -moz-subtree-hidden-only-visually: 0 !important;
+  position: relative !important;
+  inset: auto !important;
+  display: flex !important;
+  visibility: visible !important;
   min-width: 0;
   min-height: 0;
   border: 2px solid transparent;
@@ -209,6 +288,15 @@
 
 #tabbrowser-tabpanels.bloodhound-split-active > [data-bloodhound-split-focused="true"] {
   border-color: var(--bh-accent);
+}
+
+#tabbrowser-tabpanels.bloodhound-split-active > .bloodhound-split-divider {
+  -moz-subtree-hidden-only-visually: 0 !important;
+  visibility: visible !important;
+}
+
+#tabbrowser-tabpanels.bloodhound-split-active > :not([data-bloodhound-split-pane="true"]):not(.bloodhound-split-divider) {
+  display: none !important;
 }
 
 .bloodhound-split-divider {

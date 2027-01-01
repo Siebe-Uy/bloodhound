@@ -194,8 +194,10 @@ export function createBloodhoundSplitView(deps = {}) {
         el.removeAttribute?.("data-bloodhound-split-focused");
       }
 
-      if (i < state.panes.length - 1 && doc?.createElement && el.parentNode === container) {
-        const divider = doc.createElement("div");
+      if (i < state.panes.length - 1 && (doc?.createElementNS || doc?.createElement) && el.parentNode === container) {
+        const divider = doc.createElementNS
+          ? doc.createElementNS("http://www.w3.org/1999/xhtml", "div")
+          : doc.createElement("div");
         divider.className = SPLIT_DIVIDER_CLASS;
         divider.setAttribute?.("role", "separator");
         divider.setAttribute?.("aria-orientation", "vertical");

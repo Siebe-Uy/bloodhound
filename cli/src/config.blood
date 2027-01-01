@@ -45,6 +45,7 @@ pub struct ToolchainConfig {
     pub blood_commit: str
     pub firefox_branch: str
     pub firefox_commit: str
+    pub firefox_tarball_sha256: str
 }
 
 priv fn strip_toml_quotes(raw: str, line_no: u64) -> str fails { ConfigError } {
@@ -64,6 +65,7 @@ pub fn parse_toolchain_toml(src: str) -> ToolchainConfig fails { ConfigError } {
     let blood_commit = ""
     let firefox_branch = ""
     let firefox_commit = ""
+    let firefox_tarball_sha256 = ""
     let has_blood_version = false
     let has_blood_commit = false
     let has_firefox_branch = false
@@ -100,6 +102,9 @@ pub fn parse_toolchain_toml(src: str) -> ToolchainConfig fails { ConfigError } {
                 firefox_commit = val
                 has_firefox_commit = true
             }
+            "firefox_tarball_sha256" => {
+                firefox_tarball_sha256 = val
+            }
             _ => ()
         }
     }
@@ -114,6 +119,7 @@ pub fn parse_toolchain_toml(src: str) -> ToolchainConfig fails { ConfigError } {
         blood_commit: blood_commit
         firefox_branch: firefox_branch
         firefox_commit: firefox_commit
+        firefox_tarball_sha256: firefox_tarball_sha256
     }
 }
 
@@ -208,12 +214,13 @@ test "policies.json disables bloat while preserving Firefox Sync" {
 }
 
 test "parse toolchain.toml and reject missing keys or placeholders" {
-    let sample = "# comment\nblood_version = \"0.0.30\"\nblood_commit = \"abc\"\nfirefox_branch = \"release\"\nfirefox_commit = \"def\"\n"
+    let sample = "# comment\nblood_version = \"0.0.30\"\nblood_commit = \"abc\"\nfirefox_branch = \"release\"\nfirefox_commit = \"def\"\nfirefox_tarball_sha256 = \"0123\"\n"
     let cfg = parse_toolchain_toml(sample)?
     assert(cfg.blood_version == "0.0.30")
     assert(cfg.blood_commit == "abc")
     assert(cfg.firefox_branch == "release")
     assert(cfg.firefox_commit == "def")
+    assert(cfg.firefox_tarball_sha256 == "0123")
 
     let missing: Result<ToolchainConfig, ConfigError> = try parse_toolchain_toml("blood_version = \"0.0.30\"\n")
     assert(missing.is_err())

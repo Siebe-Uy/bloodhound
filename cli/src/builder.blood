@@ -210,10 +210,26 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { 
         std.sys.Fs.remove_tree(vendor) catch { e => fail BuilderError.Io { path: vendor, message: e.kind.message() } }
         std.sys.Fs.make_dir_all(vendor) catch { e => fail BuilderError.Io { path: vendor, message: e.kind.message() } }
 
+        let expected_sha = tc.firefox_tarball_sha256.trim()
+        if expected_sha.len() != 64 {
+            fail BuilderError.Config { message: "toolchain.toml must pin a 64-hex firefox_tarball_sha256" }
+        }
         let tarball = path_join(vendor_parent, ".firefox-${tc.firefox_commit}.tar.gz")
         let url = "$FIREFOX_ARCHIVE_BASE_URL/${tc.firefox_commit}.tar.gz"
         std.sys.Stdio.eprintln("Downloading Firefox (${tc.firefox_commit}) tarball into $vendor ...")
         run_inherit("curl", ["-fL", "-sS", "-o", tarball.clone(), url], root)?
+
+        let sha_out = run_capture("shasum", ["-a", "256", tarball.clone()], root) catch { e => {
+            let _ = try std.sys.Fs.remove(tarball)
+            fail e
+        } }
+        let actual_sha = sha_out.split(" ")[0].trim()
+        if actual_sha != expected_sha {
+            let _ = try std.sys.Fs.remove(tarball)
+            fail BuilderError.Config { message: "Firefox tarball SHA-256 mismatch: expected $expected_sha, got $actual_sha" }
+        }
+        std.sys.Stdio.eprintln("Verified Firefox tarball SHA-256: $actual_sha")
+
         run_inherit("tar", ["-xzf", tarball.clone(), "--strip-components=1", "-C", vendor.clone()], root)?
         std.sys.Fs.remove(tarball) catch { e => fail BuilderError.Io { path: tarball, message: e.kind.message() } }
 

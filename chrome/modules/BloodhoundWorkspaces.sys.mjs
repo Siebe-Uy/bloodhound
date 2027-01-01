@@ -13,12 +13,48 @@ export function resetSharedReboundContainers() {
   sharedReboundContainers.clear();
 }
 
+let cachedCIS = null;
+let cachedSS = null;
+
 function getDefaultContextualIdentityService() {
-  return globalThis.ContextualIdentityService ?? null;
+  if (globalThis.ContextualIdentityService) {
+    return globalThis.ContextualIdentityService;
+  }
+  if (cachedCIS) {
+    return cachedCIS;
+  }
+  if (typeof globalThis.ChromeUtils?.importESModule === "function") {
+    try {
+      cachedCIS = globalThis.ChromeUtils.importESModule(
+        "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs"
+      ).ContextualIdentityService;
+      return cachedCIS;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function getDefaultSessionStore() {
-  return globalThis.SessionStore ?? null;
+  if (globalThis.SessionStore) {
+    return globalThis.SessionStore;
+  }
+  if (cachedSS) {
+    return cachedSS;
+  }
+  if (typeof globalThis.ChromeUtils?.importESModule === "function") {
+    try {
+      cachedSS = globalThis.ChromeUtils.importESModule(
+        "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs"
+      ).SessionStore;
+      return cachedSS;
+    } catch (err) {
+      globalThis.console?.error?.("[Bloodhound] SessionStore import failed:", err);
+      return null;
+    }
+  }
+  return null;
 }
 
 function defaultGenerateKey() {
@@ -67,6 +103,30 @@ function setTabVisibility(gBrowser, tab, visible) {
     gBrowser.hideTab(tab);
   } else {
     tab.hidden = true;
+  }
+}
+
+function readTabValue(ss, tab, key) {
+  if (!ss) {
+    return "";
+  }
+  if (typeof ss.getCustomTabValue === "function") {
+    return ss.getCustomTabValue(tab, key) || "";
+  }
+  if (typeof ss.getTabValue === "function") {
+    return ss.getTabValue(tab, key) || "";
+  }
+  return "";
+}
+
+function writeTabValue(ss, tab, key, value) {
+  if (!ss) {
+    return;
+  }
+  if (typeof ss.setCustomTabValue === "function") {
+    ss.setCustomTabValue(tab, key, String(value));
+  } else if (typeof ss.setTabValue === "function") {
+    ss.setTabValue(tab, key, String(value));
   }
 }
 
@@ -154,17 +214,17 @@ export function createBloodhoundWorkspaces(deps = {}) {
     },
 
     getTabKey(tab) {
-      return getSS()?.getTabValue?.(tab, TAB_KEY_ATTR) || "";
+      return readTabValue(getSS(), tab, TAB_KEY_ATTR);
     },
 
     ensureTabKey(tab) {
       const ss = getSS();
-      const existing = ss?.getTabValue?.(tab, TAB_KEY_ATTR);
+      const existing = readTabValue(ss, tab, TAB_KEY_ATTR);
       if (existing) {
         return existing;
       }
       const key = generateKey();
-      ss?.setTabValue?.(tab, TAB_KEY_ATTR, key);
+      writeTabValue(ss, tab, TAB_KEY_ATTR, key);
       return key;
     },
 
