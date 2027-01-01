@@ -1352,6 +1352,7 @@ export function openEssentialItem(
   item,
   {
     workspaces,
+    bridge,
     gBrowser,
     windowId,
     windowEnumerator,
@@ -1400,6 +1401,21 @@ export function openEssentialItem(
   }
 
   const ss = sessionStore ?? globalThis.SessionStore ?? null;
+  let priorKey = workspaces.getTabKey?.(tab) || "";
+  if (!priorKey && ss) {
+    if (typeof ss.getCustomTabValue === "function") {
+      priorKey = ss.getCustomTabValue(tab, "bloodhound-tab-key") || "";
+    } else if (typeof ss.getTabValue === "function") {
+      priorKey = ss.getTabValue(tab, "bloodhound-tab-key") || "";
+    }
+  }
+  if (!priorKey) {
+    priorKey = tab.getAttribute?.("bloodhound-tab-key") || "";
+  }
+  if (priorKey && priorKey !== item.key) {
+    bridge?.closeTab?.(priorKey);
+  }
+
   if (ss) {
     if (typeof ss.setCustomTabValue === "function") {
       ss.setCustomTabValue(tab, "bloodhound-tab-key", String(item.key));
@@ -1417,6 +1433,54 @@ export function openEssentialItem(
   gBrowser.selectedTab = tab;
   onRender?.();
   return { action: "opened", window: gBrowser.ownerGlobal ?? null, gBrowser, tab };
+}
+
+export function removeEssentialItem(
+  item,
+  {
+    workspaces,
+    bridge,
+    gBrowser,
+    windowId,
+    windowEnumerator,
+    onRender,
+  } = {}
+) {
+  if (!item?.key) {
+    return null;
+  }
+  bridge?.setEssential?.(
+    item.key,
+    item.title || "",
+    item.url || "",
+    Number(item.userContextId ?? item.user_context_id ?? 0),
+    false
+  );
+  const found = item.tab
+    ? { window: gBrowser?.ownerGlobal ?? null, gBrowser, tab: item.tab }
+    : workspaces?.findEssentialAcrossWindows?.(
+        item.key,
+        gBrowser,
+        windowEnumerator
+      ) ?? null;
+  const openTab = found?.tab ?? null;
+  if (openTab) {
+    openTab.removeAttribute?.("data-bloodhound-essential");
+    openTab.removeAttribute?.("bloodhound-essential");
+    if (openTab.essential) {
+      openTab.essential = false;
+    }
+    const targetWindowId =
+      found?.window?.windowUtils?.outerWindowID ??
+      found?.window?.docShell?.outerWindowID ??
+      windowId;
+    workspaces?.syncTab?.(openTab, targetWindowId, {
+      nowMs: openTab.selected ? Date.now() : 0,
+    });
+  }
+  bridge?.saveState?.();
+  onRender?.();
+  return { removed: true, tab: openTab, window: found?.window ?? null };
 }
 
 function bootstrapInFirefox() {
@@ -1543,29 +1607,13 @@ function bootstrapInFirefox() {
       };
 
       const onRemoveEssential = (item) => {
-        if (!item?.key) {
-          return;
-        }
-        BloodhoundBridge.setEssential(
-          item.key,
-          item.title || "",
-          item.url || "",
-          Number(item.userContextId ?? item.user_context_id ?? 0),
-          false
-        );
-        const openTab = item.tab ?? workspaces.findTabByKey(globalThis.gBrowser, item.key);
-        if (openTab) {
-          openTab.removeAttribute?.("data-bloodhound-essential");
-          openTab.removeAttribute?.("bloodhound-essential");
-          if (openTab.essential) {
-            openTab.essential = false;
-          }
-          workspaces.syncTab(openTab, windowId, {
-            nowMs: openTab.selected ? Date.now() : 0,
-          });
-        }
-        BloodhoundBridge.saveState();
-        renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+        removeEssentialItem(item, {
+          workspaces,
+          bridge: BloodhoundBridge,
+          gBrowser: globalThis.gBrowser,
+          windowId,
+          onRender: () => renderSidebarSections(workspaces.getActiveWorkspaceId(windowId)),
+        });
       };
 
       const renderSidebarSections = (activeWsId) => {
@@ -1721,6 +1769,7 @@ function bootstrapInFirefox() {
         onOpenEssential: (item) => {
           openEssentialItem(item, {
             workspaces,
+            bridge: BloodhoundBridge,
             gBrowser: globalThis.gBrowser,
             windowId,
             sessionStore: getSessionStore(),

@@ -33,6 +33,7 @@ import {
   mountSingleToolbarSlots,
   observeExtensionToolbarWidgets,
   openEssentialItem,
+  removeEssentialItem,
   resolveFaviconUrl,
   wireWindowLifecycle,
 } from "../content/bloodhound-sidebar.js";
@@ -2621,6 +2622,138 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(currentGBrowser.selectedTab, createdTab);
     assert.equal(synced.length, 1);
     assert.equal(synced[0].key, "ess-lazy");
+    assert.equal(rendered, 1);
+  });
+
+  it("openEssentialItem closes orphaned TabOpen-minted key before syncing lazy Essential", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+
+    const closedKeys = [];
+    const upsertedKeys = [];
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+      upsertTab: (args) => {
+        upsertedKeys.push(args.key);
+        return { ok: true, code: BH_OK };
+      },
+      closeTab: (key) => {
+        closedKeys.push(key);
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const workspaces = createBloodhoundWorkspaces({
+      bridge,
+      sessionStore,
+      generateKey: () => "bh-throwaway-uuid",
+    });
+
+    const gBrowser = {
+      tabs: [],
+      selectedTab: null,
+      addTab: (url, opts) => {
+        const t = new FakeElement("tab");
+        t.url = url;
+        t.userContextId = opts?.userContextId ?? 0;
+        t.linkedBrowser = { currentURI: { spec: url } };
+        gBrowser.tabs.push(t);
+        // Simulate Firefox's synchronous TabOpen event firing inside addTab()
+        workspaces.syncTab(t, 1, { nowMs: Date.now() });
+        return t;
+      },
+    };
+
+    const res = openEssentialItem(
+      { key: "ess-persisted", title: "Mail", url: "https://mail.example", userContextId: 0 },
+      { workspaces, bridge, gBrowser, windowId: 1, sessionStore }
+    );
+
+    assert.equal(res.action, "opened");
+    assert.deepEqual(closedKeys, ["bh-throwaway-uuid"]);
+    assert.equal(sessionStore.getTabValue(res.tab, TAB_KEY_ATTR), "ess-persisted");
+    assert.equal(res.tab.getAttribute("data-bloodhound-essential"), "true");
+    assert.equal(upsertedKeys[upsertedKeys.length - 1], "ess-persisted");
+  });
+
+  it("removeEssentialItem strips data-bloodhound-essential from a tab hosted in another window", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+
+    const essentialCalls = [];
+    const upserts = [];
+    let saves = 0;
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+      setEssential: (...args) => {
+        essentialCalls.push(args);
+        return { ok: true, code: BH_OK };
+      },
+      upsertTab: (args) => {
+        upserts.push(args);
+        return { ok: true, code: BH_OK };
+      },
+      saveState: () => {
+        saves += 1;
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const workspaces = createBloodhoundWorkspaces({ bridge, sessionStore });
+
+    const remoteTab = new FakeElement("tab");
+    remoteTab.setAttribute("data-bloodhound-essential", "true");
+    remoteTab.linkedBrowser = { currentURI: { spec: "https://mail.example" } };
+    sessionStore.setTabValue(remoteTab, TAB_KEY_ATTR, "ess-cross");
+
+    const windowB = {
+      closed: false,
+      windowUtils: { outerWindowID: 22 },
+      gBrowser: { tabs: [remoteTab], selectedTab: remoteTab },
+    };
+    const windowAGBrowser = { tabs: [], selectedTab: null };
+
+    let rendered = 0;
+    const res = removeEssentialItem(
+      { key: "ess-cross", title: "Mail", url: "https://mail.example", userContextId: 0, unloaded: true, tab: null },
+      {
+        workspaces,
+        bridge,
+        gBrowser: windowAGBrowser,
+        windowId: 11,
+        windowEnumerator: () => [windowB],
+        onRender: () => {
+          rendered += 1;
+        },
+      }
+    );
+
+    assert.equal(res.removed, true);
+    assert.equal(res.tab, remoteTab);
+    assert.equal(remoteTab.hasAttribute("data-bloodhound-essential"), false);
+    assert.deepEqual(essentialCalls, [["ess-cross", "Mail", "https://mail.example", 0, false]]);
+    assert.equal(upserts.length, 1);
+    assert.equal(upserts[0].windowId, 22);
+    assert.equal(upserts[0].flags.essential, false);
+    assert.equal(saves, 1);
     assert.equal(rendered, 1);
   });
 });
