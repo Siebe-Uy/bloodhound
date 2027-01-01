@@ -8,6 +8,7 @@ Package {
             "bh_destroy",
             "bh_state_save",
             "bh_workspace_create",
+            "bh_workspace_set_container",
             "bh_workspace_list_json",
             "bh_workspace_switch_json",
             "bh_tab_upsert",

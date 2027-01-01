@@ -144,13 +144,15 @@ export function createBloodhoundSplitView(deps = {}) {
         }
       };
 
-      const onUp = () => {
+      const onEnd = () => {
         doc.removeEventListener?.("pointermove", onMove);
-        doc.removeEventListener?.("pointerup", onUp);
+        doc.removeEventListener?.("pointerup", onEnd);
+        doc.removeEventListener?.("pointercancel", onEnd);
       };
 
       doc.addEventListener("pointermove", onMove);
-      doc.addEventListener("pointerup", onUp);
+      doc.addEventListener("pointerup", onEnd);
+      doc.addEventListener("pointercancel", onEnd);
     });
   }
 
@@ -240,8 +242,12 @@ export function createBloodhoundSplitView(deps = {}) {
         return { ok: false, code: BH_ERR.INVALID_RATIO, error: "need-two-panes" };
       }
 
-      for (const oldKey of state.panes) {
-        clearPaneStyles(oldKey);
+      if (state.panes.length >= 2 || state.splitId !== null) {
+        splitView.dissolve();
+      } else {
+        for (const oldKey of state.panes) {
+          clearPaneStyles(oldKey);
+        }
       }
 
       state = {
@@ -390,6 +396,13 @@ export function createBloodhoundSplitView(deps = {}) {
     },
 
     dissolve() {
+      if (state.panes.length >= 2 || state.splitId !== null) {
+        const op = { op: "dissolve" };
+        if (state.splitId !== null) {
+          op.split_id = state.splitId;
+        }
+        mutateCore(op);
+      }
       const container = getContainer();
       clearDividers();
       for (const key of state.panes) {

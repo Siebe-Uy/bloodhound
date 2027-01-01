@@ -1,12 +1,12 @@
-From 523eb901e11e853516647388f6fff1717eff1d1c Mon Sep 17 00:00:00 2001
+From 518dbcca256d43afe0b47960d5481ba290872c70 Mon Sep 17 00:00:00 2001
 From: Bloodhound <bloodhound@local>
-Date: Fri, 1 Jan 2027 12:01:31 +0100
+Date: Fri, 1 Jan 2027 12:06:52 +0100
 Subject: [PATCH 4/4] split view tabpanels
 
 Bloodhound-Patch: 0004-split-view-tabpanels.patch
 
 diff --git a/browser/themes/shared/tabbrowser/content-area.css b/browser/themes/shared/tabbrowser/content-area.css
-index 2e84e99a5bb..43fcfb0a575 100644
+index 2e84e99a5b..43fcfb0a57 100644
 --- a/browser/themes/shared/tabbrowser/content-area.css
 +++ b/browser/themes/shared/tabbrowser/content-area.css
 @@ -445,6 +445,35 @@

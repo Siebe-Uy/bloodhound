@@ -1,12 +1,12 @@
-From 0ad432beca7918f4a2fb7d494dbc5a8f04f8bd5a Mon Sep 17 00:00:00 2001
+From 207227abe644ec46c08374f7568de830309cd3ec Mon Sep 17 00:00:00 2001
 From: Bloodhound <bloodhound@local>
-Date: Fri, 1 Jan 2027 12:01:29 +0100
+Date: Fri, 1 Jan 2027 12:06:50 +0100
 Subject: [PATCH 3/4] extensions popup anchor
 
 Bloodhound-Patch: 0003-extensions-popup-anchor.patch
 
 diff --git a/browser/base/content/browser-addons.js b/browser/base/content/browser-addons.js
-index d380089ca59..bade7c8ad7e 100644
+index d380089ca5..25a777f308 100644
 --- a/browser/base/content/browser-addons.js
 +++ b/browser/base/content/browser-addons.js
 @@ -1064,7 +1064,9 @@ var gXPInstallObserver = {
@@ -35,7 +35,7 @@ index d380089ca59..bade7c8ad7e 100644
    },
  
    ensureButtonShownBeforeAttachingPanel(panel) {
-+    window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true);
++    window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true, "unified-extensions-panel");
      if (!this.buttonAlwaysVisible && !this._button.open) {
        // When the panel is anchored to the button, its "open" attribute will be
        // set, which visually renders as a "button pressed". Until we get there,
@@ -43,9 +43,9 @@ index d380089ca59..bade7c8ad7e 100644
    onButtonOpenChange() {
      if (this._button.open) {
        this._buttonShownBeforeButtonOpen = false;
-+      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true);
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true, "unified-extensions-panel");
 +    } else {
-+      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false, "unified-extensions-panel");
      }
      if (!this.buttonAlwaysVisible && !this._button.open) {
        this.updateButtonVisibility();
@@ -60,8 +60,40 @@ index d380089ca59..bade7c8ad7e 100644
            triggerEvent: aEvent,
          });
        }
+diff --git a/browser/components/customizableui/content/panelUI.js b/browser/components/customizableui/content/panelUI.js
+index fb77346559..3837e18092 100644
+--- a/browser/components/customizableui/content/panelUI.js
++++ b/browser/components/customizableui/content/panelUI.js
+@@ -698,6 +698,7 @@ const PanelUI = {
+         }
+         aAnchor.open = false;
+ 
++        window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false, tempPanel);
+         PanelMultiView.removePopup(tempPanel);
+       };
+ 
+@@ -711,9 +712,18 @@ const PanelUI = {
+         anchor.setAttribute("consumeanchor", aAnchor.id);
+       }
+ 
++      let inBloodhoundSidebar =
++        Boolean(window.document.getElementById("bloodhound-sidebar")) &&
++        (!aAnchor?.closest || Boolean(aAnchor.closest("#bloodhound-sidebar")));
++      if (inBloodhoundSidebar) {
++        window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true, tempPanel);
++      }
++
+       try {
+         viewShown = await PanelMultiView.openPopup(tempPanel, anchor, {
+-          position: "bottomright topright",
++          position: inBloodhoundSidebar
++            ? "topright topleft"
++            : "bottomright topright",
+           triggerEvent: aEvent,
+         });
+       } catch (ex) {
 diff --git a/browser/modules/ExtensionsUI.sys.mjs b/browser/modules/ExtensionsUI.sys.mjs
-index cde0763991f..6b4c8c6be7c 100644
+index cde0763991..bc652d4708 100644
 --- a/browser/modules/ExtensionsUI.sys.mjs
 +++ b/browser/modules/ExtensionsUI.sys.mjs
 @@ -472,7 +472,11 @@ export var ExtensionsUI = {
@@ -69,10 +101,10 @@ index cde0763991f..6b4c8c6be7c 100644
            return true;
          }
 +        if (topic == "dismissed") {
-+          window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
++          window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false, "notification-popup");
 +        }
          if (topic == "removed") {
-+          window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
++          window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false, "notification-popup");
            Services.tm.dispatchToMainThread(() => {
              resolve(false);
            });
@@ -91,7 +123,7 @@ index cde0763991f..6b4c8c6be7c 100644
          },
        ];
  
-+      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true);
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(true, "notification-popup");
        window.PopupNotifications.show(
          browser,
          "addon-webext-permissions",
@@ -101,7 +133,7 @@ index cde0763991f..6b4c8c6be7c 100644
      this.pendingNotifications.set(browser, promise);
 -    promise.finally(() => this.pendingNotifications.delete(browser));
 +    promise.finally(() => {
-+      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false);
++      window.BloodhoundUI?.controller?.setExtensionPopupOpen?.(false, "notification-popup");
 +      this.pendingNotifications.delete(browser);
 +    });
      // NOTE: this method is also called from showQuarantineConfirmation and some of its

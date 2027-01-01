@@ -11,6 +11,7 @@ import {
 import {
   TAB_KEY_ATTR,
   createBloodhoundWorkspaces,
+  getTabContainerId,
   resetSharedReboundContainers,
 } from "../modules/BloodhoundWorkspaces.sys.mjs";
 import {
@@ -119,6 +120,16 @@ function createMockCtypes({
                   userContextId,
                 ]);
                 outId.value = workspaceCreateId;
+                return BH_OK;
+              };
+            case "bh_workspace_set_container":
+              return (handle, workspaceId, userContextId) => {
+                calls.push([
+                  "bh_workspace_set_container",
+                  handle,
+                  workspaceId,
+                  userContextId,
+                ]);
                 return BH_OK;
               };
             case "bh_workspace_list_json":
@@ -467,6 +478,12 @@ describe("BloodhoundBridge", () => {
 
     const created = bridge.createWorkspace("Work", "briefcase", "blue", 3);
     assert.deepEqual(created, { ok: true, code: BH_OK, id: 7 });
+    assert.deepEqual(bridge.setWorkspaceContainer(7, 12), { ok: true, code: BH_OK });
+    assert.ok(
+      mock.calls.some(
+        (c) => c[0] === "bh_workspace_set_container" && c[1] === 42 && c[2] === 7 && c[3] === 12
+      )
+    );
 
     const switched = bridge.switchWorkspace(1, 7);
     assert.deepEqual(switched, { window_id: 1, workspace_id: 7, tab_keys: ["tab-1"] });
@@ -479,11 +496,14 @@ describe("BloodhoundBridge", () => {
       title: "Docs",
       url: "https://example.com",
       nowMs: 1234,
-      flags: { pinned: true, active: true },
+      flags: { pinned: true, active: true, keepExempt: true },
     });
     assert.equal(upRes.ok, true);
     const upsertCall = mock.calls.find((c) => c[0] === "bh_tab_upsert");
-    assert.equal(upsertCall[9], BH_TAB_FLAGS.PINNED | BH_TAB_FLAGS.ACTIVE);
+    assert.equal(
+      upsertCall[9],
+      BH_TAB_FLAGS.PINNED | BH_TAB_FLAGS.ACTIVE | BH_TAB_FLAGS.KEEP_EXEMPT
+    );
 
     assert.equal(bridge.setEssential("tab-1", "Docs", "https://example.com", 0, true).ok, true);
     assert.deepEqual(bridge.mutateSplit(1, 7, { op: "create", tab_keys: ["tab-1", "tab-2"] }), {
@@ -544,6 +564,8 @@ describe("BloodhoundWorkspaces", () => {
     };
 
     const upserts = [];
+    const setContainerCalls = [];
+    let saveCalls = 0;
     const workspacesList = [
       { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
       { id: 2, name: "Work", icon: "briefcase", color: "blue", user_context_id: 5 },
@@ -551,6 +573,18 @@ describe("BloodhoundWorkspaces", () => {
     const mockBridge = {
       isReady: true,
       listWorkspaces: () => workspacesList,
+      setWorkspaceContainer: (wsId, cid) => {
+        setContainerCalls.push({ wsId, cid });
+        const ws = workspacesList.find((w) => w.id === wsId);
+        if (ws) {
+          ws.user_context_id = cid;
+        }
+        return { ok: true, code: BH_OK };
+      },
+      saveState: () => {
+        saveCalls += 1;
+        return { ok: true, code: BH_OK };
+      },
       upsertTab: (args) => {
         upserts.push(args);
         return { ok: true, code: BH_OK };
@@ -628,6 +662,8 @@ describe("BloodhoundWorkspaces", () => {
     });
     assert.equal(manager.getContainerForWorkspace(2), 12);
     assert.equal(manager.getContainerForWorkspace(1), 0);
+    assert.deepEqual(setContainerCalls, [{ wsId: 2, cid: 12 }]);
+    assert.equal(saveCalls, 1);
 
     // Second window instance MUST reuse rebound container 12 without calling cis.create() again
     const managerWin2 = createBloodhoundWorkspaces({
@@ -670,6 +706,97 @@ describe("BloodhoundWorkspaces", () => {
     manager.openTabInActiveWorkspace(1, "https://work.example", gBrowser);
     assert.equal(addedTabs[0].opts.userContextId, 12);
     resetSharedReboundContainers();
+  });
+
+  it("opens and selects a new tab in the target container when switching to an empty workspace", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+        { id: 2, name: "Empty", icon: "star", color: "purple", user_context_id: 4 },
+      ],
+      upsertTab: () => ({ ok: true, code: BH_OK }),
+      switchWorkspace: (windowId, workspaceId) => ({
+        window_id: windowId,
+        workspace_id: workspaceId,
+        tab_keys: [],
+      }),
+    };
+    const personalTab = {
+      userContextId: 0,
+      label: "Home",
+      hidden: false,
+      getAttribute: () => "0",
+    };
+    const gBrowser = {
+      tabs: [personalTab],
+      selectedTab: personalTab,
+      hideTab: (tab) => {
+        if (tab === gBrowser.selectedTab) {
+          throw new Error("Firefox refuses to hide selectedTab");
+        }
+        tab.hidden = true;
+      },
+      showTab: (tab) => {
+        tab.hidden = false;
+      },
+      addTab: (url, opts) => {
+        const created = {
+          url,
+          userContextId: opts.userContextId,
+          hidden: false,
+          getAttribute: (k) => (k === "usercontextid" ? String(opts.userContextId) : null),
+        };
+        gBrowser.tabs.push(created);
+        return created;
+      },
+    };
+    let seq = 0;
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      sessionStore: SessionStore,
+      generateKey: () => `empty-key-${++seq}`,
+    });
+    manager.reconcileWindowTabs(1, gBrowser);
+    manager.switchWorkspace(1, 2, gBrowser);
+    assert.equal(gBrowser.tabs.length, 2);
+    assert.equal(gBrowser.selectedTab.url, "about:newtab");
+    assert.equal(gBrowser.selectedTab.userContextId, 4);
+    assert.equal(gBrowser.selectedTab.hidden, false);
+    assert.equal(personalTab.hidden, true);
+  });
+
+  it("does not let createWorkspace with containerId 0 hijack the Default workspace mapping", () => {
+    resetSharedReboundContainers();
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+      ],
+      createWorkspace: () => ({ ok: true, code: BH_OK, id: 2 }),
+    };
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      contextualIdentityService: {
+        create: () => null, // simulates failed container creation -> containerId 0
+      },
+    });
+    assert.equal(manager.getDefaultWorkspaceId(), 1);
+    const created = manager.createWorkspace({ name: "Fallback" });
+    assert.equal(created.ok, true);
+    assert.equal(created.userContextId, 0);
+    assert.equal(manager.getWorkspaceForContainer(0), 1);
   });
 });
 
@@ -769,6 +896,65 @@ describe("BloodhoundSplitView", () => {
     assert.equal(paneMap.get("t1").panel.style.flex, "");
     assert.equal(paneMap.get("t1").panel.hasAttribute("data-bloodhound-split-pane"), false);
     assert.ok(mutateCalls.some((c) => c.op.op === "resize"));
+  });
+
+  it("notifies Blood core on dissolve() and before replacing an active split, and cleans up drag on pointercancel", () => {
+    const tabpanels = new FakeElement("tabpanels", "tabbrowser-tabpanels");
+    const doc = createFakeDocument({ "tabbrowser-tabpanels": tabpanels });
+    const paneMap = new Map(
+      ["t1", "t2", "t3"].map((k) => {
+        const panel = new FakeElement("vbox", `panel-${k}`);
+        tabpanels.appendChild(panel);
+        return [k, panel];
+      })
+    );
+    const mutateCalls = [];
+    let nextSplitId = 20;
+    const mockBridge = {
+      isReady: true,
+      mutateSplit: (windowId, workspaceId, op) => {
+        mutateCalls.push({ windowId, workspaceId, op });
+        if (op.op === "create") {
+          return { ok: true, code: BH_OK, splitId: nextSplitId++ };
+        }
+        return { ok: true, code: BH_OK, splitId: op.split_id ?? null };
+      },
+    };
+    const split = createBloodhoundSplitView({
+      bridge: mockBridge,
+      document: doc,
+      getPaneElement: (key) => paneMap.get(key) ?? null,
+    });
+
+    split.createSplit(1, 1, ["t1", "t2"]);
+    // Drag divider, cancel pointer, verify subsequent pointermove does not resize
+    const divider = tabpanels.querySelectorAll(`.${SPLIT_DIVIDER_CLASS}`)[0];
+    divider.dispatchEvent({ type: "pointerdown", clientX: 500 });
+    const beforeCancel = mutateCalls.filter((c) => c.op.op === "resize").length;
+    doc.dispatchEvent({ type: "pointermove", clientX: 600 });
+    assert.equal(mutateCalls.filter((c) => c.op.op === "resize").length, beforeCancel + 1);
+    doc.dispatchEvent({ type: "pointercancel" });
+    doc.dispatchEvent({ type: "pointermove", clientX: 200 });
+    assert.equal(mutateCalls.filter((c) => c.op.op === "resize").length, beforeCancel + 1);
+
+    // dissolve() sends op:"dissolve" with split_id
+    split.dissolve();
+    const dissolveCall = mutateCalls.find((c) => c.op.op === "dissolve");
+    assert.deepEqual(dissolveCall, {
+      windowId: 1,
+      workspaceId: 1,
+      op: { op: "dissolve", split_id: 20 },
+    });
+
+    // Re-splitting immediately works, and replacing an active split dissolves the old one first
+    split.createSplit(1, 1, ["t1", "t2"]);
+    mutateCalls.length = 0;
+    split.createSplit(1, 1, ["t2", "t3"]);
+    assert.deepEqual(
+      mutateCalls.map((c) => c.op.op),
+      ["dissolve", "create"]
+    );
+    assert.equal(mutateCalls[0].op.split_id, 21);
   });
 });
 
@@ -911,9 +1097,16 @@ describe("bloodhound-sidebar controller", () => {
     controller.setExtensionPopupOpen(false);
     assert.equal(sidebar.getAttribute("data-revealed"), "false");
 
-    // Cmd+Shift+S toggles compact reveal
-    win.dispatchEvent({ type: "keydown", metaKey: true, shiftKey: true, key: "S" });
+    // Cmd+Alt+S toggles cleanly between compact and expanded
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, key: "s" });
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
     assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, key: "s" });
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+    // Cmd+Shift+S (Firefox Screenshot) must NOT toggle compact mode
+    win.dispatchEvent({ type: "keydown", metaKey: true, shiftKey: true, key: "S" });
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
 
     // Essentials, pinned tabs, and workspace switcher render
     controller.renderEssentials([{ key: "e1", title: "Mail", url: "https://mail" }]);
@@ -991,9 +1184,39 @@ describe("bloodhound-sidebar controller", () => {
     doc.dispatchEvent({ type: "popupshowing", target: { id: "notification-popup" } });
     assert.equal(sidebar.getAttribute("data-popup-open"), "true");
     assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    // Overlapping popup keeps sidebar open until both close
+    doc.dispatchEvent({ type: "popupshowing", target: { id: "unified-extensions-panel" } });
     doc.dispatchEvent({ type: "popuphidden", target: { id: "notification-popup" } });
+    assert.equal(sidebar.getAttribute("data-popup-open"), "true");
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    doc.dispatchEvent({ type: "popuphidden", target: { id: "unified-extensions-panel" } });
     assert.equal(sidebar.getAttribute("data-popup-open"), "false");
     assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    // Non-extension *-panel like #translations-panel must NOT pin compact sidebar
+    doc.dispatchEvent({ type: "popupshowing", target: { id: "translations-panel" } });
+    assert.equal(sidebar.getAttribute("data-popup-open"), "false");
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+    // Bare .panel-viewstack outside extension panels must NOT pin compact sidebar
+    doc.dispatchEvent({
+      type: "popupshowing",
+      target: {
+        id: "",
+        classList: { contains: (c) => c === "panel-viewstack" },
+        closest: () => null,
+      },
+    });
+    assert.equal(sidebar.getAttribute("data-popup-open"), "false");
+    // .panel-viewstack inside #unified-extensions-panel MUST pin compact sidebar
+    const extViewstack = {
+      id: "",
+      classList: { contains: (c) => c === "panel-viewstack" },
+      closest: (sel) => (sel.includes("#unified-extensions-panel") ? { id: "unified-extensions-panel" } : null),
+    };
+    doc.dispatchEvent({ type: "popupshowing", target: extViewstack });
+    assert.equal(sidebar.getAttribute("data-popup-open"), "true");
+    doc.dispatchEvent({ type: "popuphidden", target: extViewstack });
+    assert.equal(sidebar.getAttribute("data-popup-open"), "false");
 
     const selected = [];
     const closed = [];
@@ -1046,10 +1269,14 @@ describe("bloodhound-sidebar controller", () => {
     const unifiedBtn = new FakeElement("toolbarbutton", "unified-extensions-button");
     const ublockBtn = new FakeElement("toolbarbutton", "ublock0_raymondhill_net-browser-action");
     const unpinnedBtn = new FakeElement("toolbaritem", "unpinned_ext-browser-action");
+    const toolbar = new FakeElement("div", "bloodhound-sidebar-toolbar");
+    const titlebarButtons = new FakeElement("hbox");
+    titlebarButtons.className = "titlebar-buttonbox-container";
     navTarget.appendChild(ublockBtn);
     unifiedArea.appendChild(unpinnedBtn);
 
     const doc = createFakeDocument({
+      "bloodhound-sidebar-toolbar": toolbar,
       "bloodhound-nav-slot": navSlot,
       "bloodhound-urlbar-slot": urlbarSlot,
       "bloodhound-extensions-slot": extSlot,
@@ -1062,8 +1289,12 @@ describe("bloodhound-sidebar controller", () => {
       "urlbar-container": urlbar,
       "unified-extensions-button": unifiedBtn,
     });
+    doc.querySelector = (sel) => (sel === ".titlebar-buttonbox-container" ? titlebarButtons : null);
 
     mountSingleToolbarSlots(doc);
+    assert.equal(toolbar.children[0].id, "bloodhound-window-controls");
+    assert.equal(toolbar.children[0].children[0], titlebarButtons);
+    assert.equal(toolbar.children[0].children[1].id, "bloodhound-sidebar-actions");
     assert.equal(navSlot.children.length, 3);
     assert.equal(urlbarSlot.children[0], urlbar);
     assert.equal(extSlot.children[0], unifiedBtn);
@@ -1098,7 +1329,7 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(disconnected, true);
   });
 
-  it("skips closing tabs in collectSidebarSections so TabClose renders no ghost row", () => {
+  it("skips closing tabs and handles empty usercontextid attribute in collectSidebarSections", () => {
     const liveTab = {
       key: "t-live",
       label: "Live",
@@ -1106,6 +1337,15 @@ describe("bloodhound-sidebar controller", () => {
       pinned: false,
       userContextId: 0,
       getAttribute: () => "0",
+      hasAttribute: () => false,
+    };
+    const emptyAttrWorkTab = {
+      key: "t-work-empty-attr",
+      label: "Work",
+      closing: false,
+      pinned: false,
+      userContextId: 3,
+      getAttribute: (k) => (k === "usercontextid" ? "" : null),
       hasAttribute: () => false,
     };
     const closingTab = {
@@ -1117,13 +1357,23 @@ describe("bloodhound-sidebar controller", () => {
       getAttribute: () => "0",
       hasAttribute: () => false,
     };
-    const sections = collectSidebarSections([liveTab, closingTab], 1, {
+    const wsForCid = (cid) => (cid === 3 ? 2 : 1);
+    const sections = collectSidebarSections([liveTab, emptyAttrWorkTab, closingTab], 1, {
       getTabKey: (tab) => tab.key,
-      getWorkspaceForContainer: () => 1,
+      getWorkspaceForContainer: wsForCid,
+      getTabContainerId,
     });
     assert.deepEqual(
       sections.regularTabs.map((t) => t.key),
       ["t-live"]
+    );
+    const workSections = collectSidebarSections([liveTab, emptyAttrWorkTab, closingTab], 2, {
+      getTabKey: (tab) => tab.key,
+      getWorkspaceForContainer: wsForCid,
+    });
+    assert.deepEqual(
+      workSections.regularTabs.map((t) => t.key),
+      ["t-work-empty-attr"]
     );
   });
 
@@ -1135,12 +1385,12 @@ describe("bloodhound-sidebar controller", () => {
     let nextTimerId = 1;
     const timers = new Map();
     const gBrowser = { tabContainer, selectedTab: null };
-    const tabA = { key: "k-a" };
-    const tabB = { key: "k-b" };
+    const tabA = { key: "k-a", selected: false };
+    const tabB = { key: "k-b", selected: true };
     let splitPanes = ["k-a", "k-c"];
     const workspaces = {
       getTabKey: (t) => t?.key ?? "",
-      syncTab: (t, wid) => calls.push(["syncTab", t.key, wid]),
+      syncTab: (t, wid, opts) => calls.push(["syncTab", t.key, wid, opts]),
       handleTabClose: (t) => calls.push(["closeTab", t.key]),
       reconcileContainers: () => calls.push(["reconcileContainers"]),
       reconcileWindowTabs: (wid) => calls.push(["reconcileWindowTabs", wid]),
@@ -1192,6 +1442,13 @@ describe("bloodhound-sidebar controller", () => {
 
     assert.equal(renders, 6);
     assert.ok(calls.some((c) => c[0] === "syncTab" && c[1] === "k-a" && c[2] === 9));
+    // Background TabAttrModified on inactive tabA must pass nowMs: 0 and leave exempt undefined
+    assert.equal(calls[1][0], "syncTab");
+    assert.equal(calls[1][3].nowMs, 0);
+    assert.equal(calls[1][3].exempt, undefined);
+    // TabOpen / TabSelect pass positive nowMs
+    assert.ok(calls[0][3].nowMs > 0);
+    assert.ok(calls[2][3].nowMs > 0);
     assert.ok(calls.some((c) => c[0] === "focusPane" && c[1] === "k-a"));
     assert.ok(calls.some((c) => c[0] === "dissolve"));
     assert.ok(calls.some((c) => c[0] === "closeTab" && c[1] === "k-a"));
@@ -1204,8 +1461,92 @@ describe("bloodhound-sidebar controller", () => {
     for (const fn of timers.values()) {
       fn();
     }
+    timers.clear();
     assert.equal(saves, 1);
 
+    // dispose() flushes any pending debounced save immediately
+    tabContainer.dispatchEvent({ type: "TabAttrModified", target: tabA });
+    assert.equal(timers.size, 1);
     lifecycle.dispose();
+    assert.equal(timers.size, 0);
+    assert.equal(saves, 2);
+  });
+
+  it("renders sidebar compact toggle, split toggle, new workspace button, and tab pin/split actions", () => {
+    const sidebar = new FakeElement("vbox", "bloodhound-sidebar");
+    const toolbar = new FakeElement("div", "bloodhound-sidebar-toolbar");
+    const tabList = new FakeElement("div", "bloodhound-tab-list");
+    const wsBar = new FakeElement("nav", "bloodhound-workspace-switcher");
+    const elements = {
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-sidebar-toolbar": toolbar,
+      "bloodhound-tab-list": tabList,
+      "bloodhound-workspace-switcher": wsBar,
+    };
+    const doc = {
+      getElementById: (id) => {
+        if (elements[id]) {
+          return elements[id];
+        }
+        for (const root of Object.values(elements)) {
+          const found = root.querySelectorAll(`#${id}`)[0];
+          if (found) {
+            return found;
+          }
+        }
+        return null;
+      },
+      createElement: (tag) => new FakeElement(tag),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelector: () => null,
+    };
+    const win = new FakeElement("window");
+    mountSingleToolbarSlots(doc);
+
+    let createdWs = 0;
+    let splitToggled = 0;
+    const pinned = [];
+    const splitTabs = [];
+    const controller = createSidebarController({
+      document: doc,
+      window: win,
+      bridge: {
+        isReady: true,
+        listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+      },
+      onCreateWorkspace: () => {
+        createdWs += 1;
+      },
+      onSplitActive: () => {
+        splitToggled += 1;
+      },
+    });
+    controller.init();
+    controller.renderWorkspaces(1);
+    controller.renderTabList([{ key: "t1", title: "Alpha", url: "https://a.example" }], {
+      activeKey: "t1",
+      onPin: (t) => pinned.push(t.key),
+      onSplit: (t) => splitTabs.push(t.key),
+      onClose: () => {},
+    });
+
+    doc.getElementById("bloodhound-compact-toggle").dispatchEvent({ type: "click" });
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    doc.getElementById("bloodhound-compact-toggle").dispatchEvent({ type: "click" });
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+
+    doc.getElementById("bloodhound-split-toggle").dispatchEvent({ type: "click" });
+    assert.equal(splitToggled, 1);
+
+    wsBar.children[1].dispatchEvent({ type: "click" });
+    assert.equal(createdWs, 1);
+
+    tabList.children[0].children[1].dispatchEvent({ type: "click" });
+    tabList.children[0].children[2].dispatchEvent({ type: "click" });
+    assert.deepEqual(pinned, ["t1"]);
+    assert.deepEqual(splitTabs, ["t1"]);
+
+    controller.destroy();
   });
 });

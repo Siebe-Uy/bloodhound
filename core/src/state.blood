@@ -169,13 +169,33 @@ pub fn CoreState.reconcile_restored_tab(
         maybe_user_context_id,
     )
     if find_tab_index(s.tabs, key).is_some() {
+        let old_window_id: u64 = 0
+        let old_workspace_id: u64 = 0
+        let is_essential = false
         for tab in mut s.tabs {
             if tab.key == key {
+                old_window_id = tab.window_id
+                old_workspace_id = tab.workspace_id
+                is_essential = tab.flags.essential
                 tab.window_id = window_id
                 tab.workspace_id = target_ws
                 tab.title = title.clone()
                 tab.url = url.clone()
                 tab.last_active_ms = now_ms
+            }
+        }
+        if old_window_id != window_id || (!is_essential && old_workspace_id != target_ws) {
+            let split_ids: Vec<u64> = []
+            for split in s.splits {
+                if split.tab_keys.contains(key) {
+                    split_ids.push(split.id)
+                }
+            }
+            for split_id in split_ids {
+                match try s.remove_split_pane(split_id, key) {
+                    .Ok(_) => ()
+                    .Err(_) => ()
+                }
             }
         }
         return target_ws
@@ -193,6 +213,21 @@ pub fn CoreState.reconcile_restored_tab(
         },
     })
     target_ws
+}
+
+pub fn CoreState.set_workspace_container(
+    mut s: CoreState,
+    workspace_id: u64,
+    user_context_id: u32,
+) fails { core.model.StateError } {
+    if find_workspace_index(s.workspaces, workspace_id).is_none() {
+        fail .NotFound
+    }
+    for ws in mut s.workspaces {
+        if ws.id == workspace_id {
+            ws.user_context_id = user_context_id
+        }
+    }
 }
 
 pub fn CoreState.switch_workspace(
@@ -398,6 +433,16 @@ pub fn CoreState.remove_split_pane(
         return true
     }
     false
+}
+
+pub fn CoreState.dissolve_split(
+    mut s: CoreState,
+    split_id: u64,
+) fails { core.model.StateError } {
+    let .Some(idx) = find_split_index(s.splits, split_id) else {
+        fail .NotFound
+    }
+    let _ = s.splits.try_remove(idx)
 }
 
 pub fn CoreState.resize_split(
@@ -907,6 +952,67 @@ test "essentials pin tab and duplicate guards" {
         .NotFound,
     )
     assert is_state_error(try state.pin_tab("missing", true), .NotFound)
+}
+
+test "dissolve_split removes split and allows immediate re-split" {
+    let state = CoreState.new()
+    let ws = state.default_workspace_id
+    assert (try state.register_tab(1, ws, "t1", "Tab 1", "https://1.example", 10)).is_ok()
+    assert (try state.register_tab(1, ws, "t2", "Tab 2", "https://2.example", 11)).is_ok()
+
+    let .Ok(sid1) = (try state.create_split(1, ws, ["t1", "t2"])) else {
+        assert false
+        return
+    }
+    assert is_state_error(try state.create_split(1, ws, ["t1", "t2"]), .DuplicateTab)
+    assert (try state.dissolve_split(sid1)).is_ok()
+    assert state.splits.len() == 0
+    assert is_state_error(try state.dissolve_split(sid1), .NotFound)
+
+    let .Ok(sid2) = (try state.create_split(1, ws, ["t1", "t2"])) else {
+        assert false
+        return
+    }
+    assert sid2 > sid1
+    assert state.splits.len() == 1
+}
+
+test "set_workspace_container updates user_context_id and rejects missing workspace" {
+    let state = CoreState.new()
+    let work_id = state.create_workspace("Work", "briefcase", "blue", 5)
+    assert (try state.set_workspace_container(work_id, 12)).is_ok()
+    assert state.workspaces[1].user_context_id == 12
+    assert is_state_error(try state.set_workspace_container(999, 12), .NotFound)
+}
+
+test "reconcile_restored_tab removes stale split references on window or workspace move" {
+    let state = CoreState.new()
+    let ws_a = state.default_workspace_id
+    let ws_b = state.create_workspace("Work", "briefcase", "blue", 2)
+    assert (try state.register_tab(1, ws_a, "t1", "One", "https://1.example", 1)).is_ok()
+    assert (try state.register_tab(1, ws_a, "t2", "Two", "https://2.example", 2)).is_ok()
+    assert (try state.register_tab(1, ws_a, "t3", "Three", "https://3.example", 3)).is_ok()
+    let _ = state.add_essential("t3", "Three", "https://3.example", 0)
+    let .Ok(sid) = (try state.create_split(1, ws_a, ["t1", "t2", "t3"])) else {
+        assert false
+        return
+    }
+    assert sid > 0
+
+    // Moving essential t3 to another workspace in the same window keeps it in the split
+    let _ = state.reconcile_restored_tab(1, "t3", .Some(ws_b), .Some(2), "Three", "https://3.example", 4)
+    assert state.splits.len() == 1
+    assert state.splits[0].tab_keys.len() == 3
+
+    // Moving non-essential t1 to ws_b removes it and normalizes the remaining 2 panes
+    let _ = state.reconcile_restored_tab(1, "t1", .Some(ws_b), .Some(2), "One", "https://1.example", 5)
+    assert state.splits.len() == 1
+    assert state.splits[0].tab_keys.len() == 2
+    assert_ratios_valid(state.splits[0].ratios)
+
+    // Moving essential t3 to another window removes it and dissolves the 2-pane split
+    let _ = state.reconcile_restored_tab(2, "t3", .Some(ws_b), .Some(2), "Three", "https://3.example", 6)
+    assert state.splits.len() == 0
 }
 
 test "core state satisfies storable bound" {

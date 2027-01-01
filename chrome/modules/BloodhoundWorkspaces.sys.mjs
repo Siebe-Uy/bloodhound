@@ -64,7 +64,7 @@ function defaultGenerateKey() {
   return `bh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function getTabContainerId(tab) {
+export function getTabContainerId(tab) {
   const attr = tab?.getAttribute?.("usercontextid");
   if (attr !== null && attr !== undefined && attr !== "") {
     const parsed = Number(attr);
@@ -265,12 +265,19 @@ export function createBloodhoundWorkspaces(deps = {}) {
           liveCidToWs.delete(oldCid);
           wsToLiveCid.set(ws.id, newCid);
           liveCidToWs.set(newCid, ws.id);
+          const setRes = bridge?.setWorkspaceContainer?.(ws.id, newCid);
+          if (setRes?.ok) {
+            workspacesById.set(ws.id, { ...ws, user_context_id: newCid });
+          }
           recovered.push({
             workspaceId: ws.id,
             oldUserContextId: oldCid,
             newUserContextId: newCid,
           });
         }
+      }
+      if (recovered.length > 0) {
+        bridge?.saveState?.();
       }
       return recovered;
     },
@@ -295,7 +302,9 @@ export function createBloodhoundWorkspaces(deps = {}) {
       };
       workspacesById.set(ws.id, ws);
       wsToLiveCid.set(ws.id, containerId);
-      liveCidToWs.set(containerId, ws.id);
+      if (containerId > 0 || !liveCidToWs.has(0)) {
+        liveCidToWs.set(containerId, ws.id);
+      }
       return { ok: true, id: ws.id, userContextId: containerId };
     },
 
@@ -324,6 +333,7 @@ export function createBloodhoundWorkspaces(deps = {}) {
         audible: Boolean(tab.soundPlaying),
         active: Boolean(tab.selected),
         exempt: Boolean(options.exempt),
+        keepExempt: options.exempt === undefined,
         discarded: Boolean(tab.hasAttribute?.("discarded")),
       };
 
@@ -410,6 +420,18 @@ export function createBloodhoundWorkspaces(deps = {}) {
           if (targetTab) {
             setTabVisibility(gBrowser, targetTab, true);
             gBrowser.selectedTab = targetTab;
+          } else if (typeof gBrowser.addTab === "function") {
+            const targetCid = manager.getContainerForWorkspace(targetId);
+            const created = gBrowser.addTab("about:newtab", {
+              userContextId: targetCid,
+              triggeringPrincipal:
+                globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.(),
+            });
+            if (created) {
+              manager.syncTab(created, windowId, { workspaceId: targetId });
+              setTabVisibility(gBrowser, created, true);
+              gBrowser.selectedTab = created;
+            }
           }
         }
         manager.applyVisibility(gBrowser, targetId);

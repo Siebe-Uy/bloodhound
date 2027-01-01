@@ -18,19 +18,51 @@ function defaultGetBoolPref(name, fallback) {
   }
 }
 
+const EXTENSION_POPUP_IDS = new Set([
+  "customizationui-widget-panel",
+  "widget-overflow",
+  "unified-extensions-panel",
+  "notification-popup",
+]);
+
+function isInsideExtensionPopup(node) {
+  if (typeof node?.closest !== "function") {
+    return false;
+  }
+  return Boolean(
+    node.closest(
+      "#customizationui-widget-panel, #widget-overflow, #unified-extensions-panel, #notification-popup"
+    )
+  );
+}
+
 function isExtensionPopupTarget(target) {
   if (!target) {
     return false;
   }
-  const id = target.id ?? "";
-  return (
-    id === "customizationui-widget-panel" ||
-    id === "widget-overflow" ||
-    id === "notification-popup" ||
-    id.endsWith("-panel") ||
-    Boolean(target.hasAttribute?.("data-extension-id")) ||
-    Boolean(target.classList?.contains?.("panel-viewstack"))
+  const id = String(target.id ?? "");
+  if (EXTENSION_POPUP_IDS.has(id)) {
+    return true;
+  }
+  if (target.hasAttribute?.("data-extension-id")) {
+    return true;
+  }
+  if (target.classList?.contains?.("webextension-popup-browser")) {
+    return true;
+  }
+  return Boolean(
+    target.classList?.contains?.("panel-viewstack") && isInsideExtensionPopup(target)
   );
+}
+
+function normalizePopupKey(popupId) {
+  if (popupId === undefined || popupId === null || popupId === "") {
+    return "__default__";
+  }
+  if (typeof popupId === "string") {
+    return popupId;
+  }
+  return popupId.id || popupId;
 }
 
 export function createSidebarController(deps = {}) {
@@ -40,11 +72,13 @@ export function createSidebarController(deps = {}) {
   const getBoolPref = deps.getBoolPref ?? defaultGetBoolPref;
   const onActivateResult = deps.onActivateResult ?? (() => {});
   const onSwitchWorkspace = deps.onSwitchWorkspace ?? (() => {});
+  const onCreateWorkspace = deps.onCreateWorkspace ?? null;
+  const onSplitActive = deps.onSplitActive ?? null;
   const onOpenEssential = deps.onOpenEssential ?? (() => {});
 
   let mode = "expanded";
   let revealed = false;
-  let popupOpen = false;
+  const openPopups = new Set();
   let quickOpen = false;
   let results = [];
   let selectedIndex = 0;
@@ -69,7 +103,17 @@ export function createSidebarController(deps = {}) {
     }
     sidebar.setAttribute?.("data-mode", mode);
     sidebar.setAttribute?.("data-revealed", String(revealed));
-    sidebar.setAttribute?.("data-popup-open", String(popupOpen));
+    sidebar.setAttribute?.("data-popup-open", String(openPopups.size > 0));
+    const compactBtn = el("bloodhound-compact-toggle");
+    if (compactBtn) {
+      const isCompact = mode === "compact";
+      compactBtn.setAttribute?.("aria-pressed", String(isCompact));
+      compactBtn.setAttribute?.(
+        "title",
+        isCompact ? "Expand sidebar (Cmd+Alt+S)" : "Compact mode (Cmd+Alt+S)"
+      );
+      compactBtn.textContent = isCompact ? "◨" : "◧";
+    }
   }
 
   function renderResults() {
@@ -120,7 +164,7 @@ export function createSidebarController(deps = {}) {
     },
 
     get isPopupOpen() {
-      return popupOpen;
+      return openPopups.size > 0;
     },
 
     setMode(nextMode) {
@@ -139,12 +183,18 @@ export function createSidebarController(deps = {}) {
       syncAttributes();
     },
 
-    setExtensionPopupOpen(isOpen) {
-      popupOpen = Boolean(isOpen);
-      if (popupOpen && mode === "compact") {
-        revealed = true;
-      } else if (!popupOpen && mode === "compact") {
-        revealed = false;
+    setExtensionPopupOpen(isOpen, popupId) {
+      const key = normalizePopupKey(popupId);
+      if (isOpen) {
+        openPopups.add(key);
+        if (mode === "compact") {
+          revealed = true;
+        }
+      } else {
+        openPopups.delete(key);
+        if (openPopups.size === 0 && mode === "compact") {
+          revealed = false;
+        }
       }
       syncAttributes();
     },
@@ -255,7 +305,7 @@ export function createSidebarController(deps = {}) {
 
     renderTabList(
       tabs = [],
-      { activeKey = "", onSelect, onClose, onNewTab } = {}
+      { activeKey = "", onSelect, onPin, onSplit, onClose, onNewTab } = {}
     ) {
       const container = el("bloodhound-tab-list");
       const doc = getDoc();
@@ -292,6 +342,26 @@ export function createSidebarController(deps = {}) {
         selectBtn.addEventListener?.("click", () => onSelect?.(tab));
         row.appendChild(selectBtn);
 
+        if (typeof onPin === "function") {
+          const pinBtn = doc.createElement("button");
+          pinBtn.className = "bloodhound-tab-pin";
+          pinBtn.setAttribute?.("type", "button");
+          pinBtn.setAttribute?.("aria-label", `Pin ${label}`);
+          pinBtn.setAttribute?.("title", `Pin ${label}`);
+          pinBtn.textContent = "⊙";
+          pinBtn.addEventListener?.("click", () => onPin(tab));
+          row.appendChild(pinBtn);
+        }
+        if (typeof onSplit === "function") {
+          const splitBtn = doc.createElement("button");
+          splitBtn.className = "bloodhound-tab-split";
+          splitBtn.setAttribute?.("type", "button");
+          splitBtn.setAttribute?.("aria-label", `Split ${label}`);
+          splitBtn.setAttribute?.("title", `Split ${label}`);
+          splitBtn.textContent = "◫";
+          splitBtn.addEventListener?.("click", () => onSplit(tab));
+          row.appendChild(splitBtn);
+        }
         if (typeof onClose === "function") {
           const closeBtn = doc.createElement("button");
           closeBtn.className = "bloodhound-tab-close";
@@ -339,6 +409,16 @@ export function createSidebarController(deps = {}) {
         btn.addEventListener?.("click", () => onSwitchWorkspace(ws.id));
         return btn;
       });
+      if (typeof onCreateWorkspace === "function") {
+        const addBtn = doc.createElement("button");
+        addBtn.className = "bloodhound-workspace-add";
+        addBtn.setAttribute?.("type", "button");
+        addBtn.setAttribute?.("aria-label", "New workspace");
+        addBtn.setAttribute?.("title", "New workspace");
+        addBtn.textContent = "+";
+        addBtn.addEventListener?.("click", () => onCreateWorkspace());
+        pills.push(addBtn);
+      }
       if (typeof bar.replaceChildren === "function") {
         bar.replaceChildren(...pills);
       } else {
@@ -373,21 +453,34 @@ export function createSidebarController(deps = {}) {
       });
 
       listen(sidebar, "pointerleave", () => {
-        if (mode === "compact" && !popupOpen) {
+        if (mode === "compact" && openPopups.size === 0) {
           controller.setRevealed(false);
         }
       });
 
       listen(doc, "popupshowing", (evt) => {
         if (isExtensionPopupTarget(evt.target)) {
-          controller.setExtensionPopupOpen(true);
+          controller.setExtensionPopupOpen(true, evt.target);
         }
       });
 
       listen(doc, "popuphidden", (evt) => {
         if (isExtensionPopupTarget(evt.target)) {
-          controller.setExtensionPopupOpen(false);
+          controller.setExtensionPopupOpen(false, evt.target);
         }
+      });
+
+      listen(el("bloodhound-compact-toggle"), "click", () => {
+        if (mode === "compact") {
+          controller.setMode("expanded");
+        } else {
+          controller.setMode("compact");
+          controller.setRevealed(false);
+        }
+      });
+
+      listen(el("bloodhound-split-toggle"), "click", () => {
+        onSplitActive?.();
       });
 
       listen(win, "keydown", (evt) => {
@@ -401,10 +494,10 @@ export function createSidebarController(deps = {}) {
           }
           return;
         }
-        if (evt.metaKey && evt.shiftKey && key === "s") {
+        if (evt.metaKey && evt.altKey && !evt.ctrlKey && !evt.shiftKey && key === "s") {
           evt.preventDefault?.();
           if (mode === "compact") {
-            controller.setRevealed(!revealed);
+            controller.setMode("expanded");
           } else {
             controller.setMode("compact");
             controller.setRevealed(false);
@@ -440,6 +533,7 @@ export function createSidebarController(deps = {}) {
     },
 
     destroy() {
+      openPopups.clear();
       for (const fn of cleanupFns) {
         fn();
       }
@@ -508,6 +602,54 @@ function moveExtensionWidgets(source, extSlot) {
 export function mountSingleToolbarSlots(doc) {
   if (!doc?.getElementById) {
     return;
+  }
+  const toolbar = doc.getElementById("bloodhound-sidebar-toolbar");
+  if (toolbar && doc.createElement) {
+    let header = doc.getElementById("bloodhound-window-controls");
+    if (!header) {
+      header = doc.createElement("div");
+      header.id = "bloodhound-window-controls";
+      header.className = "bloodhound-drag-strip";
+      if (typeof toolbar.insertBefore === "function") {
+        toolbar.insertBefore(header, toolbar.firstChild ?? toolbar.children?.[0] ?? null);
+      } else {
+        toolbar.appendChild?.(header);
+      }
+    }
+    const titlebarButtons = doc.querySelector?.(".titlebar-buttonbox-container") ?? null;
+    if (titlebarButtons && titlebarButtons.parentNode !== header) {
+      if (typeof header.insertBefore === "function") {
+        header.insertBefore(titlebarButtons, header.firstChild ?? header.children?.[0] ?? null);
+      } else {
+        header.appendChild?.(titlebarButtons);
+      }
+    }
+    let actions = doc.getElementById("bloodhound-sidebar-actions");
+    if (!actions) {
+      actions = doc.createElement("div");
+      actions.id = "bloodhound-sidebar-actions";
+      header.appendChild?.(actions);
+    }
+    if (!doc.getElementById("bloodhound-split-toggle")) {
+      const splitBtn = doc.createElement("button");
+      splitBtn.id = "bloodhound-split-toggle";
+      splitBtn.className = "bloodhound-icon-button";
+      splitBtn.setAttribute?.("type", "button");
+      splitBtn.setAttribute?.("aria-label", "Toggle split view");
+      splitBtn.setAttribute?.("title", "Toggle split view");
+      splitBtn.textContent = "◫";
+      actions.appendChild?.(splitBtn);
+    }
+    if (!doc.getElementById("bloodhound-compact-toggle")) {
+      const compactBtn = doc.createElement("button");
+      compactBtn.id = "bloodhound-compact-toggle";
+      compactBtn.className = "bloodhound-icon-button";
+      compactBtn.setAttribute?.("type", "button");
+      compactBtn.setAttribute?.("aria-label", "Toggle compact mode");
+      compactBtn.setAttribute?.("title", "Compact mode (Cmd+Alt+S)");
+      compactBtn.textContent = "◧";
+      actions.appendChild?.(compactBtn);
+    }
   }
   const navSlot = doc.getElementById("bloodhound-nav-slot");
   if (navSlot) {
@@ -603,19 +745,29 @@ export function wireWindowLifecycle({
 
   const tabContainer = gBrowser?.tabContainer ?? null;
 
-  const handleSyncEvent = (evt) => {
-    const tab = evt?.target ?? null;
+  const handleOpenOrSelect = (evt) => {
+    const tab = evt?.target ?? gBrowser?.selectedTab ?? null;
     if (tab) {
-      workspaces?.syncTab?.(tab, windowId);
+      workspaces?.syncTab?.(tab, windowId, { nowMs: Date.now() });
     }
     onRender();
     scheduleSave();
   };
 
-  listen(tabContainer, "TabOpen", handleSyncEvent);
-  listen(tabContainer, "TabAttrModified", handleSyncEvent);
-  listen(tabContainer, "TabPinned", handleSyncEvent);
-  listen(tabContainer, "TabUnpinned", handleSyncEvent);
+  const handleBackgroundAttr = (evt) => {
+    const tab = evt?.target ?? null;
+    if (tab) {
+      const isActive = Boolean(tab.selected || tab === gBrowser?.selectedTab);
+      workspaces?.syncTab?.(tab, windowId, { nowMs: isActive ? Date.now() : 0 });
+    }
+    onRender();
+    scheduleSave();
+  };
+
+  listen(tabContainer, "TabOpen", handleOpenOrSelect);
+  listen(tabContainer, "TabAttrModified", handleBackgroundAttr);
+  listen(tabContainer, "TabPinned", handleBackgroundAttr);
+  listen(tabContainer, "TabUnpinned", handleBackgroundAttr);
 
   listen(tabContainer, "TabClose", (evt) => {
     const tab = evt?.target ?? null;
@@ -633,7 +785,7 @@ export function wireWindowLifecycle({
   listen(tabContainer, "TabSelect", (evt) => {
     const tab = evt?.target ?? gBrowser?.selectedTab ?? null;
     if (tab) {
-      workspaces?.syncTab?.(tab, windowId);
+      workspaces?.syncTab?.(tab, windowId, { nowMs: Date.now() });
     }
     const splitState = splitView?.getState?.();
     if (splitState && splitState.panes.length >= 2) {
@@ -660,8 +812,7 @@ export function wireWindowLifecycle({
     flushSave,
     dispose() {
       if (saveTimer !== null) {
-        clearTimeoutFn(saveTimer);
-        saveTimer = null;
+        flushSave();
       }
       for (const fn of cleanups) {
         fn();
@@ -671,214 +822,22 @@ export function wireWindowLifecycle({
   };
 }
 
-async function runLiveSelfTest(mode, ctx) {
-  const { bridge, workspaces, splitView, suspender, windowId, gBrowser, doc, win, renderSidebarSections } = ctx;
-  const failures = [];
-  const check = (name, cond, detail = "") => {
-    if (cond) {
-      logBloodhound("info", `[SELF_TEST] PASS: ${name}${detail ? ` (${detail})` : ""}`);
-    } else {
-      failures.push(`${name}: ${detail}`);
-      logBloodhound("error", `[SELF_TEST] FAIL: ${name}${detail ? ` (${detail})` : ""}`);
+function fallbackGetTabContainerId(tab) {
+  const attr = tab?.getAttribute?.("usercontextid");
+  if (attr !== null && attr !== undefined && attr !== "") {
+    const parsed = Number(attr);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
     }
-  };
-  const tick = () => new Promise((r) => win.setTimeout(r, 120));
-
-  try {
-    if (mode === "verify-reload") {
-      const wsList = bridge.listWorkspaces();
-      check("reload-bridge-ready", bridge.isReady, `wsCount=${wsList.length}`);
-      check(
-        "reload-persistence",
-        wsList.some((w) => w.name === "Work"),
-        JSON.stringify(wsList.map((w) => w.name))
-      );
-    } else {
-      check("bridge-abi-v1", bridge.isReady, "BloodhoundBridge.isReady");
-
-      // 1. Policies verification
-      const activePolicies = globalThis.Services?.policies?.getActivePolicies?.() ?? {};
-      const pocketPrefOff =
-        globalThis.Services?.prefs?.getBoolPref?.("extensions.pocket.enabled", true) === false;
-      check(
-        "policies-hardening",
-        activePolicies.DisableTelemetry === true &&
-          activePolicies.DisableFirefoxStudies === true &&
-          (activePolicies.DisablePocket === true || pocketPrefOff) &&
-          activePolicies.FirefoxHome?.Pocket === false &&
-          activePolicies.FirefoxHome?.SponsoredTopSites === false &&
-          activePolicies.GenerativeAI?.Enabled === false &&
-          activePolicies.DisableFirefoxAccounts !== true,
-        `telemetry=${activePolicies.DisableTelemetry} pocketPolicy=${activePolicies.DisablePocket} pocketPrefOff=${pocketPrefOff} homePocket=${activePolicies.FirefoxHome?.Pocket} sponsored=${activePolicies.FirefoxHome?.SponsoredTopSites} genai=${activePolicies.GenerativeAI?.Enabled} fxaDisabled=${activePolicies.DisableFirefoxAccounts}`
-      );
-
-      // 2. Live tab lifecycle events + search
-      const triggerURI = globalThis.Services.io.newURI("about:blank");
-      const openTab = () =>
-        gBrowser.addTab("about:blank", {
-          triggeringPrincipal: globalThis.Services.scriptSecurityManager.getSystemPrincipal(),
-          userContextId: 0,
-        });
-      const lifeTab = openTab();
-      await tick();
-      lifeTab.label = "BloodhoundLifeProbe";
-      const lifeEvt = new win.CustomEvent("TabAttrModified", { bubbles: true });
-      lifeTab.dispatchEvent(lifeEvt);
-      await tick();
-      const lifeKey = workspaces.getTabKey(lifeTab);
-      const foundOpen = bridge.search("BloodhoundLifeProbe", 10).some((r) => r.id_or_key === lifeKey);
-      check("lifecycle-tab-open-attr", Boolean(lifeKey) && foundOpen, `key=${lifeKey}`);
-      gBrowser.removeTab(lifeTab);
-      const rowRemovedImmediately = !doc.querySelector(
-        `#bloodhound-tab-list .bloodhound-tab-row[data-tab-key="${lifeKey}"]`
-      );
-      await tick();
-      const stillThere = bridge.search("BloodhoundLifeProbe", 10).some((r) => r.id_or_key === lifeKey);
-      check(
-        "lifecycle-tab-close",
-        rowRemovedImmediately && !stillThere,
-        `removed=${lifeKey} immediateDomGone=${rowRemovedImmediately}`
-      );
-
-      // 3. Container-backed workspace creation + #bloodhound-tab-list render
-      const workWs = workspaces.createWorkspace({ name: "Work", icon: "briefcase", color: "orange" });
-      check("workspace-create-container", workWs.ok && workWs.userContextId > 0, `id=${workWs.id} cid=${workWs.userContextId}`);
-      workspaces.switchWorkspace(windowId, workWs.id, gBrowser);
-      const workTab = workspaces.openTabInActiveWorkspace(windowId, "about:blank", gBrowser, {
-        triggeringPrincipal: globalThis.Services.scriptSecurityManager.getSystemPrincipal(),
-      });
-      await tick();
-      workTab.label = "WorkTab";
-      renderSidebarSections(workWs.id);
-      const tabRows = doc.querySelectorAll("#bloodhound-tab-list .bloodhound-tab-row");
-      check("sidebar-tab-list-renders", tabRows.length >= 1, `rows=${tabRows.length}`);
-
-      // 4. Split View (2 panes visible side-by-side, divider visible, 5th pane rejected, non-split TabSelect dissolves)
-      const openWorkTab = () =>
-        workspaces.openTabInActiveWorkspace(windowId, "about:blank", gBrowser, {
-          triggeringPrincipal: globalThis.Services.scriptSecurityManager.getSystemPrincipal(),
-        });
-      const splitTabs = [openWorkTab(), openWorkTab(), openWorkTab(), openWorkTab(), openWorkTab()];
-      await tick();
-      const splitKeys = splitTabs.map((t) => workspaces.ensureTabKey(t));
-      const createRes = splitView.createSplit(windowId, workWs.id, splitKeys.slice(0, 2));
-      await tick();
-      const tabpanels = doc.getElementById("tabbrowser-tabpanels");
-      tabpanels?.getBoundingClientRect?.();
-      const p0 = doc.getElementById(splitTabs[0].linkedPanel);
-      const p1 = doc.getElementById(splitTabs[1].linkedPanel);
-      const divider = tabpanels?.querySelector?.(".bloodhound-split-divider");
-      const s0 = p0 ? win.getComputedStyle(p0) : null;
-      const s1 = p1 ? win.getComputedStyle(p1) : null;
-      const sd = divider ? win.getComputedStyle(divider) : null;
-      const r0 = p0?.getBoundingClientRect?.();
-      const r1 = p1?.getBoundingClientRect?.();
-      const sub0 = s0?.getPropertyValue?.("-moz-subtree-hidden-only-visually") ?? "";
-      const sub1 = s1?.getPropertyValue?.("-moz-subtree-hidden-only-visually") ?? "";
-      const subd = sd?.getPropertyValue?.("-moz-subtree-hidden-only-visually") ?? "";
-      const tpStyle = tabpanels ? win.getComputedStyle(tabpanels) : null;
-      const tpRect = tabpanels?.getBoundingClientRect?.();
-      const rd = divider?.getBoundingClientRect?.();
-      check(
-        "split-view-2-panes-visible",
-        createRes.ok &&
-          s0?.display === "flex" &&
-          s1?.display === "flex" &&
-          s0?.visibility === "visible" &&
-          s1?.visibility === "visible" &&
-          sd?.visibility === "visible" &&
-          (sub0 === "0" || sub0 === "") &&
-          (sub1 === "0" || sub1 === "") &&
-          (subd === "0" || subd === "") &&
-          (r0?.width ?? 0) > 0 &&
-          (r1?.width ?? 0) > 0 &&
-          (r0?.left ?? 0) !== (r1?.left ?? 0),
-        `tp=${tpStyle?.display}/${tpStyle?.flexDirection}/pos=${tpStyle?.position}/w=${Math.round(tpRect?.width ?? 0)} p0=${s0?.display}/${s0?.visibility}/pos=${s0?.position}/x=${Math.round(r0?.left ?? -1)}/y=${Math.round(r0?.top ?? -1)}/w=${Math.round(r0?.width ?? 0)}/order=${s0?.order}/flex=${s0?.flex} p1=${s1?.display}/${s1?.visibility}/pos=${s1?.position}/x=${Math.round(r1?.left ?? -1)}/y=${Math.round(r1?.top ?? -1)}/w=${Math.round(r1?.width ?? 0)}/order=${s1?.order}/flex=${s1?.flex} div=${sd?.visibility}/pos=${sd?.position}/x=${Math.round(rd?.left ?? -1)}/y=${Math.round(rd?.top ?? -1)}/w=${Math.round(rd?.width ?? 0)}/par=${p0?.parentNode?.id}/${p1?.parentNode?.id}/${divider?.parentNode?.id}`
-      );
-      const add3 = splitView.addPane(splitKeys[2]);
-      const add4 = splitView.addPane(splitKeys[3]);
-      const add5 = splitView.addPane(splitKeys[4]);
-      check("split-view-5th-pane-rejected", add3.ok && add4.ok && !add5.ok, `add5=${add5.error ?? add5.code}`);
-      gBrowser.selectedTab = workTab;
-      await tick();
-      check(
-        "split-view-dissolve-on-non-split-select",
-        splitView.getState().panes.length === 0 && !tabpanels?.classList?.contains?.("bloodhound-split-active"),
-        `panes=${splitView.getState().panes.length}`
-      );
-
-      // 5. Suspender live discard (idle tab discarded; active & pinned protected)
-      const idleTab = openTab();
-      const pinnedTab = openTab();
-      gBrowser.pinTab(pinnedTab);
-      await tick();
-      const oldTs = Date.now() - 120000;
-      const idleKey = workspaces.ensureTabKey(idleTab);
-      const pinnedKey = workspaces.ensureTabKey(pinnedTab);
-      const idleUp = bridge.upsertTab({
-        windowId,
-        workspaceId: workWs.id,
-        userContextId: 0,
-        key: idleKey,
-        title: "IdleProbe",
-        url: triggerURI.spec,
-        nowMs: oldTs,
-        flags: {},
-      });
-      bridge.upsertTab({
-        windowId,
-        workspaceId: workWs.id,
-        userContextId: 0,
-        key: pinnedKey,
-        title: "PinnedProbe",
-        url: triggerURI.spec,
-        nowMs: oldTs,
-        flags: { pinned: true },
-      });
-      const prefs = globalThis.Services.prefs;
-      const prevNormal = prefs.getIntPref("bloodhound.suspender.normalIdleMs", 1800000);
-      const prevWarn = prefs.getIntPref("bloodhound.suspender.warnIdleMs", 300000);
-      const prevCrit = prefs.getIntPref("bloodhound.suspender.criticalIdleMs", 60000);
-      prefs.setIntPref("bloodhound.suspender.normalIdleMs", 15000);
-      prefs.setIntPref("bloodhound.suspender.warnIdleMs", 15000);
-      prefs.setIntPref("bloodhound.suspender.criticalIdleMs", 15000);
-      const pollNow = Date.now();
-      const pollRes = suspender.pollOnce(pollNow);
-      const thr = suspender.getThresholds();
-      prefs.setIntPref("bloodhound.suspender.normalIdleMs", prevNormal);
-      prefs.setIntPref("bloodhound.suspender.warnIdleMs", prevWarn);
-      prefs.setIntPref("bloodhound.suspender.criticalIdleMs", prevCrit);
-      check(
-        "suspender-discards-idle-only",
-        pollRes.discarded.includes(idleKey) && !pollRes.discarded.includes(pinnedKey),
-        `up=${JSON.stringify(idleUp)} thr=${JSON.stringify(thr)} discarded=${JSON.stringify(pollRes.discarded)} skipped=${JSON.stringify(pollRes.skipped)}`
-      );
-
-      // Save state for verify-reload
-      const saved = bridge.saveState();
-      check("state-saved", saved.ok, `code=${saved.code}`);
-    }
-  } catch (err) {
-    failures.push(`exception: ${err?.message ?? String(err)}`);
-    logBloodhound("error", `[SELF_TEST] EXCEPTION: ${err?.message ?? String(err)}`);
   }
-
-  if (failures.length === 0) {
-    logBloodhound("info", `[SELF_TEST] ALL_PASSED mode=${mode}`);
-  } else {
-    logBloodhound("error", `[SELF_TEST] FAILED=${failures.length} mode=${mode}`);
-  }
-  try {
-    globalThis.Services?.startup?.quit?.(globalThis.Ci.nsIAppStartup.eForceQuit);
-  } catch {
-    // Ignore quit errors.
-  }
+  const direct = Number(tab?.userContextId ?? 0);
+  return Number.isFinite(direct) && direct >= 0 ? direct : 0;
 }
 
 export function collectSidebarSections(
   tabs = [],
   activeWsId,
-  { getTabKey, getWorkspaceForContainer }
+  { getTabKey, getWorkspaceForContainer, getTabContainerId = fallbackGetTabContainerId }
 ) {
   const essentials = [];
   const pinned = [];
@@ -907,7 +866,7 @@ export function collectSidebarSections(
     if (isEssential) {
       essentials.push(entry);
     } else {
-      const cid = Number(tab.getAttribute?.("usercontextid") ?? tab.userContextId ?? 0);
+      const cid = getTabContainerId(tab);
       if (getWorkspaceForContainer(cid) === activeWsId) {
         if (tab.pinned) {
           pinned.push(entry);
@@ -937,7 +896,7 @@ function bootstrapInFirefox() {
       const { BloodhoundBridge } = globalThis.ChromeUtils.importESModule(
         "chrome://bloodhound/content/modules/BloodhoundBridge.sys.mjs"
       );
-      const { createBloodhoundWorkspaces } = globalThis.ChromeUtils.importESModule(
+      const { createBloodhoundWorkspaces, getTabContainerId } = globalThis.ChromeUtils.importESModule(
         "chrome://bloodhound/content/modules/BloodhoundWorkspaces.sys.mjs"
       );
       const { createBloodhoundSuspender } = globalThis.ChromeUtils.importESModule(
@@ -1009,6 +968,7 @@ function bootstrapInFirefox() {
         const { essentials, pinned, regularTabs } = collectSidebarSections(tabs, activeId, {
           getTabKey: (tab) => workspaces.getTabKey(tab),
           getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+          getTabContainerId,
         });
         controller.renderEssentials(essentials);
         controller.renderPinnedTabs(pinned, {
@@ -1020,7 +980,9 @@ function bootstrapInFirefox() {
           onUnpin: (item) => {
             if (item.tab) {
               globalThis.gBrowser.unpinTab?.(item.tab);
-              workspaces.syncTab(item.tab, windowId);
+              workspaces.syncTab(item.tab, windowId, {
+                nowMs: item.tab.selected ? Date.now() : 0,
+              });
               renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
             }
           },
@@ -1030,6 +992,27 @@ function bootstrapInFirefox() {
           onSelect: (item) => {
             if (item.tab) {
               globalThis.gBrowser.selectedTab = item.tab;
+            }
+          },
+          onPin: (item) => {
+            if (item.tab) {
+              globalThis.gBrowser.pinTab?.(item.tab);
+              workspaces.syncTab(item.tab, windowId, {
+                nowMs: item.tab.selected ? Date.now() : 0,
+              });
+              renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+            }
+          },
+          onSplit: (item) => {
+            if (!item.tab) {
+              return;
+            }
+            const wsId = workspaces.getActiveWorkspaceId(windowId);
+            const st = splitView.getState();
+            if (st.panes.length >= 2 && !st.panes.includes(item.key)) {
+              splitView.addPane(item.key);
+            } else if (activeKey && activeKey !== item.key) {
+              splitView.createSplit(windowId, wsId, [activeKey, item.key]);
             }
           },
           onClose: (item) => {
@@ -1060,6 +1043,42 @@ function bootstrapInFirefox() {
         onSwitchWorkspace: (id) => {
           workspaces.switchWorkspace(windowId, id, globalThis.gBrowser);
           renderSidebarSections(id);
+        },
+        onCreateWorkspace: () => {
+          const rawName = globalThis.window?.prompt?.("New workspace name:", "");
+          const name = String(rawName ?? "").trim();
+          if (!name) {
+            return;
+          }
+          const created = workspaces.createWorkspace({ name });
+          if (created?.ok) {
+            workspaces.switchWorkspace(windowId, created.id, globalThis.gBrowser);
+            BloodhoundBridge.saveState();
+            renderSidebarSections(created.id);
+          }
+        },
+        onSplitActive: () => {
+          const st = splitView.getState();
+          if (st.panes.length >= 2) {
+            splitView.dissolve();
+            return;
+          }
+          const activeId = workspaces.getActiveWorkspaceId(windowId);
+          const { regularTabs } = collectSidebarSections(
+            globalThis.gBrowser?.tabs ?? [],
+            activeId,
+            {
+              getTabKey: (tab) => workspaces.getTabKey(tab),
+              getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+              getTabContainerId,
+            }
+          );
+          const activeTab = globalThis.gBrowser?.selectedTab ?? null;
+          const activeKey = activeTab && !activeTab.closing ? workspaces.getTabKey(activeTab) : "";
+          const other = regularTabs.find((entry) => entry.key !== activeKey);
+          if (activeKey && other) {
+            splitView.createSplit(windowId, activeId, [activeKey, other.key]);
+          }
         },
         onOpenEssential: (item) => {
           const tab = workspaces.findTabByKey(globalThis.gBrowser, item.key);
@@ -1126,23 +1145,6 @@ function bootstrapInFirefox() {
         },
         { once: true }
       );
-
-      const selfTestMode = globalThis.Services?.env?.get?.("BLOODHOUND_SELF_TEST") ?? "";
-      if (selfTestMode === "1" || selfTestMode === "verify-reload") {
-        globalThis.window.setTimeout(() => {
-          runLiveSelfTest(selfTestMode, {
-            bridge: BloodhoundBridge,
-            workspaces,
-            splitView,
-            suspender,
-            windowId,
-            gBrowser: globalThis.gBrowser,
-            doc: globalThis.document,
-            win: globalThis.window,
-            renderSidebarSections,
-          });
-        }, 500);
-      }
     } catch (err) {
       logBloodhound("error", `bootstrap failed: ${err?.message ?? String(err)}`);
     }

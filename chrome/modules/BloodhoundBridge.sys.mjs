@@ -26,6 +26,7 @@ export const BH_TAB_FLAGS = Object.freeze({
   ACTIVE: 8,
   EXEMPT: 16,
   DISCARDED: 32,
+  KEEP_EXEMPT: 64,
 });
 
 function isZeroHandle(handle) {
@@ -79,6 +80,9 @@ export function encodeTabFlags(flags) {
   }
   if (flags.discarded) {
     mask |= BH_TAB_FLAGS.DISCARDED;
+  }
+  if (flags.keepExempt) {
+    mask |= BH_TAB_FLAGS.KEEP_EXEMPT;
   }
   return mask >>> 0;
 }
@@ -250,6 +254,14 @@ export function createBloodhoundBridge(deps = {}) {
             u32,
             u64Ptr
           ),
+          bh_workspace_set_container: lib.declare(
+            "bh_workspace_set_container",
+            abi,
+            i32,
+            u64,
+            u64,
+            u32
+          ),
           bh_workspace_list_json: lib.declare(
             "bh_workspace_list_json",
             abi,
@@ -366,6 +378,20 @@ export function createBloodhoundBridge(deps = {}) {
         return { ok: false, code, id: null };
       }
       return { ok: true, code: BH_OK, id: toSafeNumber(outId.value) };
+    },
+
+    setWorkspaceContainer(workspaceId, userContextId) {
+      if (!state.ok) {
+        return { ok: false, code: BH_ERR.INVALID_HANDLE };
+      }
+      const code = toSafeNumber(
+        state.syms.bh_workspace_set_container(
+          state.handle,
+          Number(workspaceId),
+          userContextId >>> 0
+        )
+      );
+      return { ok: code === BH_OK, code };
     },
 
     listWorkspaces() {

@@ -17,6 +17,11 @@ typedef int32_t (*fn_workspace_create)(
     uint32_t user_context_id,
     uint64_t *out_id
 );
+typedef int32_t (*fn_workspace_set_container)(
+    uint64_t handle,
+    uint64_t workspace_id,
+    uint32_t user_context_id
+);
 typedef char *(*fn_workspace_list_json)(uint64_t handle);
 typedef char *(*fn_workspace_switch_json)(
     uint64_t handle,
@@ -124,6 +129,7 @@ int main(int argc, char **argv) {
     fn_destroy bh_destroy;
     fn_state_save bh_state_save;
     fn_workspace_create bh_workspace_create;
+    fn_workspace_set_container bh_workspace_set_container;
     fn_workspace_list_json bh_workspace_list_json;
     fn_workspace_switch_json bh_workspace_switch_json;
     fn_tab_upsert bh_tab_upsert;
@@ -140,6 +146,7 @@ int main(int argc, char **argv) {
     LOAD_SYM(lib, bh_destroy, fn_destroy, "bh_destroy");
     LOAD_SYM(lib, bh_state_save, fn_state_save, "bh_state_save");
     LOAD_SYM(lib, bh_workspace_create, fn_workspace_create, "bh_workspace_create");
+    LOAD_SYM(lib, bh_workspace_set_container, fn_workspace_set_container, "bh_workspace_set_container");
     LOAD_SYM(lib, bh_workspace_list_json, fn_workspace_list_json, "bh_workspace_list_json");
     LOAD_SYM(lib, bh_workspace_switch_json, fn_workspace_switch_json, "bh_workspace_switch_json");
     LOAD_SYM(lib, bh_tab_upsert, fn_tab_upsert, "bh_tab_upsert");
@@ -171,6 +178,7 @@ int main(int argc, char **argv) {
 
     uint64_t dummy_id = 0;
     CHECK(bh_workspace_create(0, "X", "", "", 0, &dummy_id) < 0, "bh_workspace_create(0) < 0");
+    CHECK(bh_workspace_set_container(0, 1, 9) < 0, "bh_workspace_set_container(0) < 0");
 
     /* Fresh temp directory */
     char dir_tmpl[] = "/tmp/bh_ffi_smoke_XXXXXX";
@@ -224,6 +232,18 @@ int main(int argc, char **argv) {
               strstr(ws_json, "\"blue\"") != NULL,
           "Work workspace in list json");
     bh_str_free(ws_json);
+
+    /* Rebind workspace container ID and reject unknown workspace */
+    CHECK(bh_workspace_set_container(h, 9999, 12) == -4,
+          "bh_workspace_set_container missing workspace returns BH_ERR_NOT_FOUND");
+    CHECK(bh_workspace_set_container(h, work_id, 12) == 0,
+          "bh_workspace_set_container updates Work container to 12");
+    ws_json = bh_workspace_list_json(h);
+    CHECK(ws_json != NULL && strstr(ws_json, "\"user_context_id\":12") != NULL,
+          "updated container id visible in workspace list");
+    bh_str_free(ws_json);
+    CHECK(bh_workspace_set_container(h, work_id, 2) == 0,
+          "bh_workspace_set_container restores Work container to 2");
 
     /* Upsert tabs (Personal ws=1 ctx=0, plus Work via ws=0 ctx=2 reconciliation) */
     const uint64_t now_ms = 10000000ULL;
@@ -310,6 +330,13 @@ int main(int argc, char **argv) {
     CHECK(bh_tab_upsert(h, 1, 1, 0, "tab-exempt", "Exempt Old",
                         "https://example.com/exempt", now_ms - 3600000ULL, 16) == 0,
           "upsert exempt idle tab");
+    /* Background attribute update with now_ms=0 and FLAG_KEEP_EXEMPT(64) preserves both */
+    CHECK(bh_tab_upsert(h, 1, 1, 0, "tab-exempt", "Exempt Old Retitled",
+                        "https://example.com/exempt", 0, 64) == 0,
+          "background upsert keeps exempt and last_active_ms");
+    CHECK(bh_tab_upsert(h, 1, 1, 0, "tab-2", "Old Research Retitled",
+                        "https://example.com/old", 0, 64) == 0,
+          "background upsert keeps tab-2 idle last_active_ms");
     char *poll_json = bh_suspender_poll_json(h, now_ms, 1800000ULL, 300000ULL, 60000ULL);
     CHECK(poll_json != NULL &&
               strstr(poll_json, "\"tab-2\"") != NULL &&
@@ -361,6 +388,24 @@ int main(int argc, char **argv) {
     snprintf(op_buf, sizeof(op_buf),
              "{\"op\":\"add\",\"split_id\":%d,\"tab_key\":\"tab-6\"}", split_id);
     CHECK(bh_split_mutate(h, 1, 1, op_buf) < 0, "dissolved split no longer exists");
+
+    /* Explicit dissolve op removes split and allows immediate re-split of same tabs */
+    int32_t sd1 = bh_split_mutate(
+        h, 1, 1, "{\"op\":\"create\",\"tab_keys\":[\"tab-1\",\"tab-6\"]}");
+    CHECK(sd1 > 0, "create split before explicit dissolve");
+    CHECK(bh_split_mutate(
+              h, 1, 1, "{\"op\":\"create\",\"tab_keys\":[\"tab-1\",\"tab-6\"]}") == -6,
+          "re-split before dissolve returns BH_ERR_DUPLICATE_TAB");
+    snprintf(op_buf, sizeof(op_buf),
+             "{\"op\":\"dissolve\",\"split_id\":%d}", sd1);
+    CHECK(bh_split_mutate(h, 1, 1, op_buf) == 0, "explicit dissolve with split_id");
+    int32_t sd2 = bh_split_mutate(
+        h, 1, 1, "{\"op\":\"create\",\"tab_keys\":[\"tab-1\",\"tab-6\"]}");
+    CHECK(sd2 > sd1, "immediate re-split succeeds after dissolve");
+    CHECK(bh_split_mutate(h, 1, 1, "{\"op\":\"dissolve\"}") == 0,
+          "explicit dissolve without split_id");
+    CHECK(bh_split_mutate(h, 1, 1, "{\"op\":\"dissolve\"}") == -4,
+          "dissolve when no split exists returns BH_ERR_NOT_FOUND");
 
     /* Save and reload across destroy + init */
     CHECK(bh_state_save(h) == 0, "bh_state_save");

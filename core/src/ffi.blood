@@ -21,6 +21,7 @@ pub const FLAG_AUDIBLE: u32 = 4
 pub const FLAG_ACTIVE: u32 = 8
 pub const FLAG_EXEMPT: u32 = 16
 pub const FLAG_DISCARDED: u32 = 32
+pub const FLAG_KEEP_EXEMPT: u32 = 64
 
 extern service CAlloc {
     fn dup_bytes(src: [u8]) -> Option<std.ffi.MutPtr<u8>> = "bh_internal_dup_bytes"
@@ -124,6 +125,24 @@ pub fn bh_workspace_create(
     BH_OK
 }
 
+@export("bh_workspace_set_container")
+pub fn bh_workspace_set_container(
+    handle: u64,
+    workspace_id: u64,
+    user_context_id: u32,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        match try session.state.set_workspace_container(workspace_id, user_context_id) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
 @export("bh_workspace_list_json")
 pub fn bh_workspace_list_json(handle: u64) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc } {
     if handle == 0 {
@@ -187,25 +206,17 @@ pub fn bh_tab_upsert(
         .Err(code) => return code
     }
     let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
-        let maybe_ws: Option<u64> = if workspace_id == 0 { .None } else { .Some(workspace_id) }
-        let _ = session.state.reconcile_restored_tab(
+        upsert_tab_in_state(
+            mut session.state,
             window_id,
+            workspace_id,
+            user_context_id,
             key_s,
-            maybe_ws,
-            .Some(user_context_id),
             title_s,
             url_s,
             now_ms,
+            flags_bitmask,
         )
-        let is_ess = ((flags_bitmask & FLAG_ESSENTIAL) != 0)
-            || has_essential(session.state.essentials, key_s)
-        let flags = flags_from_bitmask(flags_bitmask, is_ess)
-        for tab in mut session.state.tabs {
-            if tab.key == key_s {
-                tab.flags = flags
-            }
-        }
-        BH_OK
     }
     res ?? BH_ERR_INVALID_HANDLE
 }
@@ -404,6 +415,56 @@ priv fn find_tab_index(tabs: Vec<core.model.TabEntry>, key: str) -> Option<u64> 
     .None
 }
 
+priv fn upsert_tab_in_state(
+    mut state: core.state.CoreState,
+    window_id: u64,
+    workspace_id: u64,
+    user_context_id: u32,
+    key_s: str,
+    title_s: str,
+    url_s: str,
+    now_ms: u64,
+    flags_bitmask: u32,
+) -> i32 {
+    let existing_found = false
+    let existing_last_active: u64 = 0
+    let existing_exempt = false
+    for tab in state.tabs {
+        if tab.key == key_s {
+            existing_found = true
+            existing_last_active = tab.last_active_ms
+            existing_exempt = tab.flags.exempt
+        }
+    }
+    let effective_now_ms = if existing_found && now_ms == 0 {
+        existing_last_active
+    } else {
+        now_ms
+    }
+    let maybe_ws: Option<u64> = if workspace_id == 0 { .None } else { .Some(workspace_id) }
+    let _ = state.reconcile_restored_tab(
+        window_id,
+        key_s,
+        maybe_ws,
+        .Some(user_context_id),
+        title_s,
+        url_s,
+        effective_now_ms,
+    )
+    let is_ess = ((flags_bitmask & FLAG_ESSENTIAL) != 0)
+        || has_essential(state.essentials, key_s)
+    let flags = flags_from_bitmask(flags_bitmask, is_ess)
+    if existing_found && (flags_bitmask & FLAG_KEEP_EXEMPT) != 0 {
+        flags.exempt = existing_exempt
+    }
+    for tab in mut state.tabs {
+        if tab.key == key_s {
+            tab.flags = flags
+        }
+    }
+    BH_OK
+}
+
 priv fn close_tab_in_state(mut state: core.state.CoreState, key: str) -> i32 {
     let .Some(tab_idx) = find_tab_index(state.tabs, key) else {
         return BH_ERR_NOT_FOUND
@@ -567,6 +628,17 @@ priv fn apply_split_op(
         }
     }
 
+    if op == "dissolve" {
+        let split_id = match resolve_split_id(state.splits, window_id, workspace_id, doc) {
+            .Ok(id) => id
+            .Err(code) => return code
+        }
+        return match try state.dissolve_split(split_id) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+
     BH_ERR_INVALID_JSON
 }
 
@@ -717,6 +789,45 @@ test "apply_split_op validates malformed input and enforces 4-pane cap" {
     assert apply_split_op(mut state, 1, ws, "{\"op\":\"resize\",\"split_id\":1,\"ratios\":[1,1,1,1]}") == BH_OK
     assert apply_split_op(mut state, 1, ws, "{\"op\":\"remove\",\"split_id\":1,\"tab_key\":\"t4\"}") == BH_OK
     assert state.splits[0].tab_keys.len() == 3
+}
+
+test "upsert_tab_in_state preserves last_active_ms when now_ms is 0 and exempt when FLAG_KEEP_EXEMPT is set" {
+    let state = core.state.CoreState.new()
+    let ws = state.default_workspace_id
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t1", "Initial", "https://1.example", 5000, FLAG_EXEMPT) == BH_OK
+    assert state.tabs[0].last_active_ms == 5000
+    assert state.tabs[0].flags.exempt
+
+    // Background update with now_ms == 0 and FLAG_KEEP_EXEMPT preserves both
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t1", "Retitled", "https://1.example/new", 0, FLAG_KEEP_EXEMPT) == BH_OK
+    assert state.tabs[0].title == "Retitled"
+    assert state.tabs[0].last_active_ms == 5000
+    assert state.tabs[0].flags.exempt
+
+    // Explicit update without FLAG_KEEP_EXEMPT and non-zero now_ms overwrites both
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t1", "Active", "https://1.example/new", 9000, FLAG_ACTIVE) == BH_OK
+    assert state.tabs[0].last_active_ms == 9000
+    assert !state.tabs[0].flags.exempt
+    assert state.tabs[0].flags.active
+}
+
+test "apply_split_op dissolve removes split with or without split_id and allows re-split" {
+    let state = core.state.CoreState.new()
+    let ws = state.default_workspace_id
+    assert (try state.register_tab(1, ws, "t1", "1", "https://1", 1)).is_ok()
+    assert (try state.register_tab(1, ws, "t2", "2", "https://2", 2)).is_ok()
+
+    let sid1 = apply_split_op(mut state, 1, ws, "{\"op\":\"create\",\"tab_keys\":[\"t1\",\"t2\"]}")
+    assert sid1 == 1
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"create\",\"tab_keys\":[\"t1\",\"t2\"]}") == BH_ERR_DUPLICATE_TAB
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"dissolve\",\"split_id\":1}") == BH_OK
+    assert state.splits.len() == 0
+
+    let sid2 = apply_split_op(mut state, 1, ws, "{\"op\":\"create\",\"tab_keys\":[\"t1\",\"t2\"]}")
+    assert sid2 == 2
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"dissolve\"}") == BH_OK
+    assert state.splits.len() == 0
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"dissolve\"}") == BH_ERR_NOT_FOUND
 }
 
 test "load_or_default recovers from missing and corrupt snapshots" {

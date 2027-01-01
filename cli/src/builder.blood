@@ -197,6 +197,50 @@ priv fn resolve_export_base(vendor: str, commit: str) -> str needs { std.sys.Pro
     commit.clone()
 }
 
+pub fn check_fetch_checkout_guard(vendor: str, target_commit: str) needs { std.sys.Process } fails { BuilderError } {
+    let base_check = run_capture_status("git", ["rev-parse", "--verify", "bloodhound-base^{commit}"], vendor)?
+    if is_exit_zero(base_check.status) {
+        let anc = run_capture_status("git", ["merge-base", "--is-ancestor", "bloodhound-base", "HEAD"], vendor)?
+        if is_exit_zero(anc.status) {
+            let count_out = run_capture_status("git", ["rev-list", "--count", "bloodhound-base..HEAD"], vendor)?
+            if is_exit_zero(count_out.status) {
+                let count = std.num.parse_u64(count_out.stdout.trim()) catch {
+                    _ => fail BuilderError.Process {
+                        program: "git",
+                        message: "invalid rev-list count: ${count_out.stdout.trim()}",
+                    }
+                }
+                if count > 0 {
+                    fail BuilderError.Patch {
+                        message: "vendor/firefox has $count patch commit(s) ahead of bloodhound-base; refusing to detach HEAD (run `bloodhound patch status` or reset manually)"
+                    }
+                }
+            }
+        }
+    }
+
+    let target_check = run_capture_status("git", ["cat-file", "-e", "$target_commit^{commit}"], vendor)?
+    if is_exit_zero(target_check.status) {
+        let anc = run_capture_status("git", ["merge-base", "--is-ancestor", target_commit.clone(), "HEAD"], vendor)?
+        if is_exit_zero(anc.status) {
+            let count_out = run_capture_status("git", ["rev-list", "--count", "$target_commit..HEAD"], vendor)?
+            if is_exit_zero(count_out.status) {
+                let count = std.num.parse_u64(count_out.stdout.trim()) catch {
+                    _ => fail BuilderError.Process {
+                        program: "git",
+                        message: "invalid rev-list count: ${count_out.stdout.trim()}",
+                    }
+                }
+                if count > 0 {
+                    fail BuilderError.Patch {
+                        message: "vendor/firefox has $count commit(s) ahead of $target_commit; refusing to detach HEAD (run `bloodhound patch status` or reset manually)"
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
     let root = resolve_root()?
     let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
@@ -261,6 +305,8 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { 
         std.sys.Stdio.eprintln("vendor/firefox already initialized from pinned commit ${tc.firefox_commit} (tag: bloodhound-base).")
         return
     }
+
+    check_fetch_checkout_guard(vendor, tc.firefox_commit)?
 
     let cat_out = run_capture_status("git", ["cat-file", "-e", "${tc.firefox_commit}^{commit}"], vendor)?
     if !is_exit_zero(cat_out.status) {
@@ -394,5 +440,51 @@ pub fn cmd_clean() needs { std.sys.Fs, std.sys.Stdio } fails { BuilderError } {
         if existed {
             std.sys.Stdio.eprintln("removed: $target")
         }
+    }
+}
+
+priv fn test_builder_git(repo_dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, repo_dir)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run(cmd)?
+    out.stdout
+}
+
+test "check_fetch_checkout_guard refuses to detach HEAD when commits are ahead of bloodhound-base or target commit" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-builder")?
+        let repo = tmp.path()
+        let ok = try {
+            let _ = test_builder_git(repo, ["init"])?
+            std.sys.write_text("$repo/a.txt", "base\n")?
+            let _ = test_builder_git(repo, ["add", "a.txt"])?
+            let _ = test_builder_git(repo, ["-c", "user.name=Test", "-c", "user.email=test@local", "-c", "commit.gpgsign=false", "commit", "-m", "base"])?
+            let base_sha = test_builder_git(repo, ["rev-parse", "HEAD"])?.trim().clone()
+            let _ = test_builder_git(repo, ["tag", "bloodhound-base", "HEAD"])?
+
+            // Clean at base: guard allows checkout
+            let clean_res: Result<(), BuilderError> = try check_fetch_checkout_guard(repo, base_sha)
+            assert(clean_res.is_ok())
+
+            // Add a patch commit ahead of bloodhound-base: guard refuses
+            std.sys.write_text("$repo/a.txt", "patched\n")?
+            let _ = test_builder_git(repo, ["add", "a.txt"])?
+            let _ = test_builder_git(repo, ["-c", "user.name=Test", "-c", "user.email=test@local", "-c", "commit.gpgsign=false", "commit", "-m", "patch 1"])?
+            let blocked_base: Result<(), BuilderError> = try check_fetch_checkout_guard(repo, base_sha)
+            assert(blocked_base.is_err())
+
+            // Even without bloodhound-base tag, guard refuses when ahead of target commit
+            let _ = test_builder_git(repo, ["tag", "-d", "bloodhound-base"])?
+            let blocked_target: Result<(), BuilderError> = try check_fetch_checkout_guard(repo, base_sha)
+            assert(blocked_target.is_err())
+            true
+        } catch {
+            std.sys.IoError { .. } | std.sys.Nonzero { .. } => false
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert(ok)
     }
 }

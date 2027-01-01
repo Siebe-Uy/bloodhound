@@ -75,6 +75,51 @@
   gap: 6px;
 }
 
+#bloodhound-window-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 24px;
+  -moz-window-dragging: drag;
+}
+
+#bloodhound-window-controls .titlebar-buttonbox-container,
+#bloodhound-sidebar-actions,
+#bloodhound-window-controls button,
+#bloodhound-window-controls toolbarbutton {
+  -moz-window-dragging: no-drag;
+}
+
+#bloodhound-sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.bloodhound-icon-button,
+.bloodhound-workspace-add {
+  padding: 2px 6px;
+  border: 1px solid var(--bh-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bh-fg);
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.bloodhound-icon-button:hover,
+.bloodhound-workspace-add:hover {
+  background: var(--bh-surface-hover);
+}
+
+.bloodhound-icon-button[aria-pressed="true"] {
+  background: var(--bh-surface-active);
+  border-color: var(--bh-accent);
+}
+
 #bloodhound-nav-slot,
 #bloodhound-extensions-slot {
   display: flex;
@@ -205,6 +250,8 @@
   opacity: 0.8;
 }
 
+.bloodhound-tab-pin,
+.bloodhound-tab-split,
 .bloodhound-tab-close {
   flex: 0 0 auto;
   padding: 2px 6px;
@@ -215,6 +262,20 @@
   cursor: pointer;
 }
 
+.bloodhound-tab-pin,
+.bloodhound-tab-split {
+  opacity: 0.7;
+}
+
+.bloodhound-tab-row:hover .bloodhound-tab-pin,
+.bloodhound-tab-row:hover .bloodhound-tab-split,
+.bloodhound-tab-pin:focus-visible,
+.bloodhound-tab-split:focus-visible {
+  opacity: 1;
+}
+
+.bloodhound-tab-pin:hover,
+.bloodhound-tab-split:hover,
 .bloodhound-tab-close:hover {
   background: var(--bh-surface-hover);
 }
