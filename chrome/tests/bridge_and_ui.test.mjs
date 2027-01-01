@@ -32,6 +32,8 @@ import {
   isMacOSPlatform,
   mountSingleToolbarSlots,
   observeExtensionToolbarWidgets,
+  openEssentialItem,
+  resolveFaviconUrl,
   wireWindowLifecycle,
 } from "../content/bloodhound-sidebar.js";
 
@@ -330,7 +332,7 @@ class FakeElement {
     this.listeners = new Map();
     this.hidden = false;
     this.value = "";
-    this.textContent = "";
+    this._textContent = "";
     this.focused = false;
     this._classes = new Set();
     this.classList = {
@@ -360,6 +362,19 @@ class FakeElement {
   }
   set className(val) {
     this._classes = new Set(String(val).split(/\s+/).filter(Boolean));
+  }
+  get textContent() {
+    if (this.children.length === 0) {
+      return this._textContent;
+    }
+    return this._textContent + this.children.map((c) => c.textContent).join("");
+  }
+  set textContent(val) {
+    this._textContent = String(val ?? "");
+    for (const c of this.children) {
+      c.parentNode = null;
+    }
+    this.children = [];
   }
   setAttribute(k, v) {
     const str = String(v);
@@ -2281,5 +2296,331 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(compactBtn.getAttribute("title"), "Expand sidebar (Ctrl+Alt+S)");
 
     ctrl.destroy();
+  });
+
+  it("resolveFaviconUrl resolves direct icon/image, page-icon for http(s), and empty otherwise", () => {
+    assert.equal(
+      resolveFaviconUrl({ icon: "https://cdn.example/a.png", url: "https://a.example" }),
+      "https://cdn.example/a.png"
+    );
+    assert.equal(
+      resolveFaviconUrl({ image: "data:image/png;base64,AA", url: "https://a.example" }),
+      "data:image/png;base64,AA"
+    );
+    assert.equal(
+      resolveFaviconUrl({ icon: "", url: "https://mail.example/inbox" }),
+      "page-icon:https://mail.example/inbox"
+    );
+    assert.equal(
+      resolveFaviconUrl({ url: "http://localhost:3000" }),
+      "page-icon:http://localhost:3000"
+    );
+    assert.equal(resolveFaviconUrl({ url: "about:newtab" }), "");
+    assert.equal(resolveFaviconUrl({ url: "chrome://bloodhound/content/bloodhound-newtab.html" }), "");
+    assert.equal(resolveFaviconUrl(null), "");
+  });
+
+  it("collectSidebarSections extracts tab.image and merges unloaded persisted Essentials", () => {
+    const openEssential = {
+      key: "ess-open",
+      label: "Mail",
+      image: "https://mail.example/favicon.ico",
+      linkedBrowser: { currentURI: { spec: "https://mail.example" } },
+      closing: false,
+      pinned: false,
+      userContextId: 0,
+      getAttribute: (k) => (k === "data-bloodhound-essential" ? "true" : k === "usercontextid" ? "0" : null),
+      hasAttribute: () => false,
+    };
+    const pinnedTab = {
+      key: "pin-1",
+      label: "Docs",
+      image: "https://docs.example/icon.png",
+      linkedBrowser: { currentURI: { spec: "https://docs.example" } },
+      closing: false,
+      pinned: true,
+      userContextId: 0,
+      getAttribute: () => "0",
+      hasAttribute: () => false,
+    };
+    const regularTab = {
+      key: "reg-1",
+      label: "Home",
+      image: "",
+      linkedBrowser: { currentURI: { spec: "https://home.example" } },
+      closing: false,
+      pinned: false,
+      userContextId: 0,
+      getAttribute: () => "0",
+      hasAttribute: () => false,
+    };
+
+    const sections = collectSidebarSections([openEssential, pinnedTab, regularTab], 1, {
+      getTabKey: (t) => t.key,
+      getWorkspaceForContainer: () => 1,
+      persistedEssentials: [
+        { id: 1, key: "ess-open", title: "Mail", url: "https://mail.example", user_context_id: 0 },
+        { id: 2, key: "ess-closed", title: "Calendar", url: "https://cal.example", user_context_id: 2 },
+      ],
+    });
+
+    assert.equal(sections.essentials.length, 2);
+    assert.equal(sections.essentials[0].key, "ess-open");
+    assert.equal(sections.essentials[0].icon, "https://mail.example/favicon.ico");
+    assert.equal(Boolean(sections.essentials[0].unloaded), false);
+    assert.equal(sections.essentials[1].key, "ess-closed");
+    assert.equal(sections.essentials[1].unloaded, true);
+    assert.equal(sections.essentials[1].userContextId, 2);
+    assert.equal(sections.essentials[1].tab, null);
+
+    assert.equal(sections.pinned[0].icon, "https://docs.example/icon.png");
+    assert.equal(sections.regularTabs[0].icon, "");
+  });
+
+  it("renderEssentials renders favicon img, falls back to 2-char monogram on error or empty icon, and wires remove button", () => {
+    const essentialsEl = new FakeElement("div", "bloodhound-essentials");
+    const doc = createFakeDocument({ "bloodhound-essentials": essentialsEl });
+    const win = new FakeElement("window");
+    const opened = [];
+    const removed = [];
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      onOpenEssential: (item) => opened.push(item.key),
+    });
+
+    ctrl.renderEssentials(
+      [
+        { key: "e1", title: "Mail", url: "https://mail.example", icon: "https://mail.example/fav.ico" },
+        { key: "e2", title: "Notes", url: "about:blank", icon: "", unloaded: true },
+      ],
+      { onRemove: (item) => removed.push(item.key) }
+    );
+
+    assert.equal(essentialsEl.children.length, 2);
+
+    // Tile 1: favicon <img> + error fallback to 2-char monogram
+    const tile1 = essentialsEl.children[0];
+    const btn1 = tile1.querySelectorAll(".bloodhound-essential-item")[0];
+    const img1 = btn1.querySelectorAll(".bloodhound-essential-favicon")[0];
+    assert.ok(img1);
+    assert.equal(img1.tagName, "IMG");
+    assert.equal(img1.getAttribute("src"), "https://mail.example/fav.ico");
+
+    // Simulate image load error -> replaced with 2-char monogram
+    img1.dispatchEvent({ type: "error" });
+    assert.equal(btn1.querySelectorAll(".bloodhound-essential-favicon").length, 0);
+    const mono1 = btn1.querySelectorAll(".bloodhound-essential-monogram")[0];
+    assert.ok(mono1);
+    assert.equal(mono1.textContent, "Ma");
+
+    // Clicking tile opens essential; clicking remove invokes onRemove without opening
+    btn1.dispatchEvent({ type: "click" });
+    assert.deepEqual(opened, ["e1"]);
+    const remove1 = tile1.querySelectorAll(".bloodhound-essential-remove")[0];
+    assert.ok(remove1);
+    remove1.dispatchEvent({ type: "click" });
+    assert.deepEqual(removed, ["e1"]);
+    assert.deepEqual(opened, ["e1"]);
+
+    // Tile 2: unloaded + empty icon -> direct 2-char monogram and data-unloaded="true"
+    const tile2 = essentialsEl.children[1];
+    const btn2 = tile2.querySelectorAll(".bloodhound-essential-item")[0];
+    assert.equal(btn2.getAttribute("data-unloaded"), "true");
+    assert.equal(btn2.querySelectorAll(".bloodhound-essential-favicon").length, 0);
+    assert.equal(btn2.querySelectorAll(".bloodhound-essential-monogram")[0].textContent, "No");
+  });
+
+  it("renderPinnedTabs and renderTabList render favicons with fallback and pinned promote-to-Essential button", () => {
+    const pinnedEl = new FakeElement("div", "bloodhound-pinned-tabs");
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({
+      "bloodhound-pinned-tabs": pinnedEl,
+      "bloodhound-tab-list": tabListEl,
+    });
+    const ctrl = createSidebarController({ document: doc, window: new FakeElement("window") });
+
+    const promoted = [];
+    ctrl.renderPinnedTabs(
+      [
+        { key: "p1", title: "Spec", url: "https://spec.example", icon: "https://spec.example/i.png" },
+        { key: "p2", title: "Local", url: "about:config", icon: "" },
+      ],
+      {
+        onSelect: () => {},
+        onUnpin: () => {},
+        onPromoteEssential: (tab) => promoted.push(tab.key),
+      }
+    );
+
+    const p1Img = pinnedEl.children[0].querySelectorAll(".bloodhound-tab-favicon")[0];
+    assert.ok(p1Img);
+    assert.equal(p1Img.tagName, "IMG");
+    assert.equal(p1Img.getAttribute("src"), "https://spec.example/i.png");
+    // Error swaps to fallback
+    p1Img.dispatchEvent({ type: "error" });
+    assert.equal(pinnedEl.children[0].querySelectorAll(".bloodhound-tab-favicon").length, 0);
+    assert.equal(pinnedEl.children[0].querySelectorAll(".bloodhound-tab-favicon-fallback").length, 1);
+
+    // Pinned tab without icon or http(s) URL renders fallback directly
+    assert.equal(pinnedEl.children[1].querySelectorAll(".bloodhound-tab-favicon").length, 0);
+    assert.equal(pinnedEl.children[1].querySelectorAll(".bloodhound-tab-favicon-fallback").length, 1);
+
+    // Promote button invokes onPromoteEssential
+    const promoteBtn = pinnedEl.children[0].querySelectorAll(".bloodhound-pinned-tab-promote")[0];
+    assert.ok(promoteBtn);
+    promoteBtn.dispatchEvent({ type: "click" });
+    assert.deepEqual(promoted, ["p1"]);
+
+    // Regular tab list favicons + fallback
+    ctrl.renderTabList(
+      [
+        { key: "t1", title: "Docs", url: "https://docs.example", icon: "" },
+        { key: "t2", title: "New Tab", url: "about:newtab", icon: "" },
+      ],
+      { activeKey: "t1" }
+    );
+    const t1Img = tabListEl.children[0].querySelectorAll(".bloodhound-tab-favicon")[0];
+    assert.ok(t1Img);
+    assert.equal(t1Img.getAttribute("src"), "page-icon:https://docs.example");
+    assert.equal(tabListEl.children[1].querySelectorAll(".bloodhound-tab-favicon").length, 0);
+    assert.equal(tabListEl.children[1].querySelectorAll(".bloodhound-tab-favicon-fallback").length, 1);
+  });
+
+  it("wireWindowLifecycle re-renders on TabAttrModified image changes without scheduling save", () => {
+    const tabContainer = new FakeElement("tabs");
+    const win = new FakeElement("window");
+    const timers = new Map();
+    let renders = 0;
+    const lifecycle = wireWindowLifecycle({
+      gBrowser: { tabContainer, selectedTab: null },
+      window: win,
+      windowId: 1,
+      workspaces: { syncTab: () => {} },
+      splitView: { getState: () => ({ panes: [] }) },
+      bridge: { isReady: true, saveState: () => {} },
+      onRender: () => {
+        renders += 1;
+      },
+      setTimeoutFn: (fn) => {
+        const id = timers.size + 1;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimeoutFn: (id) => timers.delete(id),
+    });
+
+    tabContainer.dispatchEvent({
+      type: "TabAttrModified",
+      target: { selected: false },
+      detail: { changed: ["image"] },
+    });
+    assert.equal(renders, 1);
+    assert.equal(timers.size, 0);
+    lifecycle.dispose();
+  });
+
+  it("openEssentialItem focuses existing tab across windows and lazily opens + stamps only when closed everywhere", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+
+    const synced = [];
+    const addedTabs = [];
+    let otherWinFocused = 0;
+    const remoteTab = new FakeElement("tab");
+    sessionStore.setTabValue(remoteTab, TAB_KEY_ATTR, "ess-remote");
+
+    const otherGBrowser = {
+      tabs: [remoteTab],
+      selectedTab: null,
+      showTab: (t) => {
+        t.hidden = false;
+      },
+    };
+    const otherWin = {
+      closed: false,
+      gBrowser: otherGBrowser,
+      focus: () => {
+        otherWinFocused += 1;
+      },
+    };
+
+    const currentGBrowser = {
+      tabs: [],
+      selectedTab: null,
+      addTab: (url, opts) => {
+        const t = new FakeElement("tab");
+        t.url = url;
+        t.userContextId = opts?.userContextId ?? 0;
+        t.linkedBrowser = { currentURI: { spec: url } };
+        currentGBrowser.tabs.push(t);
+        addedTabs.push({ url, opts, tab: t });
+        return t;
+      },
+    };
+
+    const workspaces = createBloodhoundWorkspaces({
+      bridge: {
+        isReady: true,
+        listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+        upsertTab: (args) => {
+          synced.push(args);
+          return { ok: true, code: BH_OK };
+        },
+      },
+      sessionStore,
+    });
+
+    // 1. Found in another window -> focuses other window + selects tab, does NOT addTab
+    const resRemote = openEssentialItem(
+      { key: "ess-remote", title: "Mail", url: "https://mail.example", userContextId: 0 },
+      {
+        workspaces,
+        gBrowser: currentGBrowser,
+        windowId: 1,
+        windowEnumerator: () => [otherWin],
+        sessionStore,
+      }
+    );
+    assert.equal(resRemote.action, "focused");
+    assert.equal(otherWinFocused, 1);
+    assert.equal(otherGBrowser.selectedTab, remoteTab);
+    assert.equal(addedTabs.length, 0);
+
+    // 2. Closed in all windows -> lazily opens, stamps bloodhound-tab-key & data-bloodhound-essential="true"
+    let rendered = 0;
+    const resLazy = openEssentialItem(
+      { key: "ess-lazy", title: "Cal", url: "https://cal.example", userContextId: 2 },
+      {
+        workspaces,
+        gBrowser: currentGBrowser,
+        windowId: 1,
+        windowEnumerator: () => [otherWin],
+        sessionStore,
+        onRender: () => {
+          rendered += 1;
+        },
+      }
+    );
+    assert.equal(resLazy.action, "opened");
+    assert.equal(addedTabs.length, 1);
+    assert.equal(addedTabs[0].url, "https://cal.example");
+    assert.equal(addedTabs[0].opts.userContextId, 2);
+    const createdTab = addedTabs[0].tab;
+    assert.equal(sessionStore.getTabValue(createdTab, TAB_KEY_ATTR), "ess-lazy");
+    assert.equal(createdTab.getAttribute("data-bloodhound-essential"), "true");
+    assert.equal(currentGBrowser.selectedTab, createdTab);
+    assert.equal(synced.length, 1);
+    assert.equal(synced[0].key, "ess-lazy");
+    assert.equal(rendered, 1);
   });
 });

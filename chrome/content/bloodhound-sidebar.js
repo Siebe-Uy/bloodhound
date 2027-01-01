@@ -91,6 +91,76 @@ function normalizePopupKey(popupId) {
 
 export const BLOODHOUND_NEWTAB_URL = "chrome://bloodhound/content/bloodhound-newtab.html";
 
+export function resolveFaviconUrl(item) {
+  if (!item) {
+    return "";
+  }
+  const direct = String(item.icon || item.image || "").trim();
+  if (direct) {
+    return direct;
+  }
+  const url = String(item.url || "").trim();
+  if (/^https?:\/\//i.test(url)) {
+    return `page-icon:${url}`;
+  }
+  return "";
+}
+
+function createTabFaviconElement(doc, item) {
+  const makeFallback = () => {
+    const fallback = doc.createElement("span");
+    fallback.className = "bloodhound-tab-favicon-fallback";
+    fallback.setAttribute?.("aria-hidden", "true");
+    return fallback;
+  };
+  const src = resolveFaviconUrl(item);
+  if (!src) {
+    return makeFallback();
+  }
+  const img = doc.createElement("img");
+  img.className = "bloodhound-tab-favicon";
+  img.setAttribute?.("src", src);
+  img.src = src;
+  img.setAttribute?.("alt", "");
+  img.setAttribute?.("aria-hidden", "true");
+  img.addEventListener?.("error", () => {
+    const parent = img.parentNode;
+    if (parent) {
+      parent.insertBefore(makeFallback(), img);
+      parent.removeChild(img);
+    }
+  });
+  return img;
+}
+
+function createEssentialIconElement(doc, item) {
+  const monogramText = (item.title || item.url || "?").slice(0, 2);
+  const makeMonogram = () => {
+    const span = doc.createElement("span");
+    span.className = "bloodhound-essential-monogram";
+    span.textContent = monogramText;
+    return span;
+  };
+  const src = resolveFaviconUrl(item);
+  if (!src) {
+    return makeMonogram();
+  }
+  const img = doc.createElement("img");
+  img.className = "bloodhound-essential-favicon";
+  img.setAttribute?.("src", src);
+  img.src = src;
+  img.setAttribute?.("alt", "");
+  img.setAttribute?.("aria-hidden", "true");
+  img.addEventListener?.("error", () => {
+    const parent = img.parentNode;
+    if (parent) {
+      parent.insertBefore(makeMonogram(), img);
+      parent.removeChild(img);
+    }
+  });
+  return img;
+}
+
 export function resolveNavigationInput(raw, { getSearchUrl } = {}) {
   const value = String(raw ?? "").trim();
   if (!value) {
@@ -408,21 +478,47 @@ export function createSidebarController(deps = {}) {
       return null;
     },
 
-    renderEssentials(items = []) {
+    renderEssentials(items = [], { onRemove } = {}) {
       const grid = el("bloodhound-essentials");
       const doc = getDoc();
       if (!grid || !doc?.createElement) {
         return;
       }
       const tiles = items.map((item) => {
+        const tile = doc.createElement("div");
+        tile.className = "bloodhound-essential-tile";
+        tile.setAttribute?.("data-essential-key", item.key ?? "");
+
         const btn = doc.createElement("button");
         btn.className = "bloodhound-essential-item";
         btn.setAttribute?.("type", "button");
         btn.setAttribute?.("data-essential-key", item.key ?? "");
+        if (item.unloaded) {
+          btn.setAttribute?.("data-unloaded", "true");
+        }
         btn.setAttribute?.("title", item.title || item.url || "");
-        btn.textContent = (item.title || item.url || "?").slice(0, 2);
+        btn.appendChild(createEssentialIconElement(doc, item));
         btn.addEventListener?.("click", () => onOpenEssential(item));
-        return btn;
+        tile.appendChild(btn);
+
+        if (typeof onRemove === "function") {
+          const removeBtn = doc.createElement("button");
+          removeBtn.className = "bloodhound-essential-remove";
+          removeBtn.setAttribute?.("type", "button");
+          removeBtn.setAttribute?.(
+            "aria-label",
+            `Remove ${item.title || item.url || item.key || "Essential"} from Essentials`
+          );
+          removeBtn.setAttribute?.("title", "Remove from Essentials");
+          removeBtn.textContent = "×";
+          removeBtn.addEventListener?.("click", (evt) => {
+            evt?.stopPropagation?.();
+            onRemove(item);
+          });
+          tile.appendChild(removeBtn);
+        }
+
+        return tile;
       });
       if (typeof grid.replaceChildren === "function") {
         grid.replaceChildren(...tiles);
@@ -433,7 +529,7 @@ export function createSidebarController(deps = {}) {
       }
     },
 
-    renderPinnedTabs(pinnedTabs = [], { onSelect, onUnpin } = {}) {
+    renderPinnedTabs(pinnedTabs = [], { onSelect, onUnpin, onPromoteEssential } = {}) {
       const container = el("bloodhound-pinned-tabs");
       const doc = getDoc();
       if (!container || !doc?.createElement) {
@@ -443,14 +539,33 @@ export function createSidebarController(deps = {}) {
         const row = doc.createElement("div");
         row.className = "bloodhound-pinned-tab-row";
 
+        const label = tab.title || tab.url || tab.key || "";
         const selectBtn = doc.createElement("button");
         selectBtn.className = "bloodhound-pinned-tab-item";
         selectBtn.setAttribute?.("type", "button");
         selectBtn.setAttribute?.("data-tab-key", tab.key ?? "");
         selectBtn.setAttribute?.("title", tab.title || tab.url || "");
-        selectBtn.textContent = tab.title || tab.url || tab.key || "";
+        selectBtn.appendChild(createTabFaviconElement(doc, tab));
+        const labelSpan = doc.createElement("span");
+        labelSpan.className = "bloodhound-tab-label";
+        labelSpan.textContent = label;
+        selectBtn.appendChild(labelSpan);
         selectBtn.addEventListener?.("click", () => onSelect?.(tab));
         row.appendChild(selectBtn);
+
+        if (typeof onPromoteEssential === "function") {
+          const promoteBtn = doc.createElement("button");
+          promoteBtn.className = "bloodhound-pinned-tab-promote";
+          promoteBtn.setAttribute?.("type", "button");
+          promoteBtn.setAttribute?.(
+            "aria-label",
+            `Add ${label || "tab"} to Essentials`
+          );
+          promoteBtn.setAttribute?.("title", "Add to Essentials");
+          promoteBtn.textContent = "★";
+          promoteBtn.addEventListener?.("click", () => onPromoteEssential(tab));
+          row.appendChild(promoteBtn);
+        }
 
         if (typeof onUnpin === "function") {
           const unpinBtn = doc.createElement("button");
@@ -458,7 +573,7 @@ export function createSidebarController(deps = {}) {
           unpinBtn.setAttribute?.("type", "button");
           unpinBtn.setAttribute?.(
             "aria-label",
-            `Unpin ${tab.title || tab.url || tab.key || "tab"}`
+            `Unpin ${label || "tab"}`
           );
           unpinBtn.textContent = "×";
           unpinBtn.addEventListener?.("click", () => onUnpin(tab));
@@ -511,7 +626,11 @@ export function createSidebarController(deps = {}) {
         if (tab.discarded) {
           badges.push("zzz");
         }
-        selectBtn.textContent = badges.length > 0 ? `${label} [${badges.join(" ")}]` : label;
+        selectBtn.appendChild(createTabFaviconElement(doc, tab));
+        const labelSpan = doc.createElement("span");
+        labelSpan.className = "bloodhound-tab-label";
+        labelSpan.textContent = badges.length > 0 ? `${label} [${badges.join(" ")}]` : label;
+        selectBtn.appendChild(labelSpan);
         selectBtn.addEventListener?.("click", () => onSelect?.(tab));
         row.appendChild(selectBtn);
 
@@ -1160,11 +1279,17 @@ function fallbackGetTabContainerId(tab) {
 export function collectSidebarSections(
   tabs = [],
   activeWsId,
-  { getTabKey, getWorkspaceForContainer, getTabContainerId = fallbackGetTabContainerId }
+  {
+    getTabKey,
+    getWorkspaceForContainer,
+    getTabContainerId = fallbackGetTabContainerId,
+    persistedEssentials = [],
+  }
 ) {
   const essentials = [];
   const pinned = [];
   const regularTabs = [];
+  const openKeys = new Set();
   for (const tab of tabs) {
     if (!tab || tab.closing) {
       continue;
@@ -1173,10 +1298,12 @@ export function collectSidebarSections(
     if (!key) {
       continue;
     }
+    openKeys.add(key);
     const entry = {
       key,
       title: tab.label ?? "",
       url: tab.linkedBrowser?.currentURI?.spec ?? "",
+      icon: tab.image || "",
       audible: Boolean(tab.soundPlaying || tab.hasAttribute?.("soundplaying")),
       discarded: Boolean(tab.hasAttribute?.("discarded")),
       tab,
@@ -1199,7 +1326,97 @@ export function collectSidebarSections(
       }
     }
   }
+  if (Array.isArray(persistedEssentials)) {
+    for (const item of persistedEssentials) {
+      if (!item?.key || openKeys.has(item.key)) {
+        continue;
+      }
+      openKeys.add(item.key);
+      essentials.push({
+        key: item.key,
+        title: item.title ?? "",
+        url: item.url ?? "",
+        userContextId: Number(item.user_context_id ?? item.userContextId ?? 0),
+        icon: item.icon || item.image || "",
+        audible: false,
+        discarded: false,
+        unloaded: true,
+        tab: null,
+      });
+    }
+  }
   return { essentials, pinned, regularTabs };
+}
+
+export function openEssentialItem(
+  item,
+  {
+    workspaces,
+    gBrowser,
+    windowId,
+    windowEnumerator,
+    sessionStore,
+    triggeringPrincipal,
+    onRender,
+  } = {}
+) {
+  if (!item?.key || !workspaces) {
+    return null;
+  }
+  const found = workspaces.findEssentialAcrossWindows?.(
+    item.key,
+    gBrowser,
+    windowEnumerator
+  );
+  if (found?.tab && found.gBrowser) {
+    if (found.gBrowser !== gBrowser) {
+      found.window?.focus?.();
+    }
+    if (typeof found.gBrowser.showTab === "function") {
+      found.gBrowser.showTab(found.tab);
+    } else {
+      found.tab.hidden = false;
+    }
+    found.gBrowser.selectedTab = found.tab;
+    return { action: "focused", ...found };
+  }
+
+  if (typeof gBrowser?.addTab !== "function") {
+    return null;
+  }
+  const url = item.url || "about:blank";
+  const addTabOpts = {
+    userContextId: Number(item.userContextId ?? item.user_context_id ?? 0),
+  };
+  const principal =
+    triggeringPrincipal ??
+    globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.();
+  if (principal) {
+    addTabOpts.triggeringPrincipal = principal;
+  }
+  const tab = gBrowser.addTab(url, addTabOpts);
+  if (!tab) {
+    return null;
+  }
+
+  const ss = sessionStore ?? globalThis.SessionStore ?? null;
+  if (ss) {
+    if (typeof ss.setCustomTabValue === "function") {
+      ss.setCustomTabValue(tab, "bloodhound-tab-key", String(item.key));
+    } else if (typeof ss.setTabValue === "function") {
+      ss.setTabValue(tab, "bloodhound-tab-key", String(item.key));
+    }
+  }
+  tab.setAttribute?.("bloodhound-tab-key", String(item.key));
+  tab.setAttribute?.("data-bloodhound-essential", "true");
+  workspaces.syncTab?.(tab, windowId, {
+    title: item.title || tab.label || "",
+    url,
+    nowMs: Date.now(),
+  });
+  gBrowser.selectedTab = tab;
+  onRender?.();
+  return { action: "opened", window: gBrowser.ownerGlobal ?? null, gBrowser, tab };
 }
 
 function bootstrapInFirefox() {
@@ -1293,23 +1510,84 @@ function bootstrapInFirefox() {
       };
       let suspender = null;
 
+      const getSessionStore = () => {
+        if (globalThis.SessionStore) {
+          return globalThis.SessionStore;
+        }
+        try {
+          return globalThis.ChromeUtils.importESModule(
+            "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs"
+          ).SessionStore;
+        } catch {
+          return null;
+        }
+      };
+
+      const onPromoteEssential = (item) => {
+        if (!item?.tab || !item?.key) {
+          return;
+        }
+        item.tab.setAttribute?.("data-bloodhound-essential", "true");
+        BloodhoundBridge.setEssential(
+          item.key,
+          item.title || item.tab.label || "",
+          item.url || item.tab.linkedBrowser?.currentURI?.spec || "",
+          getTabContainerId(item.tab),
+          true
+        );
+        workspaces.syncTab(item.tab, windowId, {
+          nowMs: item.tab.selected ? Date.now() : 0,
+        });
+        BloodhoundBridge.saveState();
+        renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+      };
+
+      const onRemoveEssential = (item) => {
+        if (!item?.key) {
+          return;
+        }
+        BloodhoundBridge.setEssential(
+          item.key,
+          item.title || "",
+          item.url || "",
+          Number(item.userContextId ?? item.user_context_id ?? 0),
+          false
+        );
+        const openTab = item.tab ?? workspaces.findTabByKey(globalThis.gBrowser, item.key);
+        if (openTab) {
+          openTab.removeAttribute?.("data-bloodhound-essential");
+          openTab.removeAttribute?.("bloodhound-essential");
+          if (openTab.essential) {
+            openTab.essential = false;
+          }
+          workspaces.syncTab(openTab, windowId, {
+            nowMs: openTab.selected ? Date.now() : 0,
+          });
+        }
+        BloodhoundBridge.saveState();
+        renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+      };
+
       const renderSidebarSections = (activeWsId) => {
         const activeId = activeWsId ?? workspaces.getActiveWorkspaceId(windowId);
         const tabs = globalThis.gBrowser?.tabs ?? [];
         const activeTab = globalThis.gBrowser?.selectedTab ?? null;
         const activeKey = activeTab && !activeTab.closing ? workspaces.getTabKey(activeTab) : "";
+        const persistedEssentials = BloodhoundBridge.listEssentials?.() ?? [];
         const { essentials, pinned, regularTabs } = collectSidebarSections(tabs, activeId, {
           getTabKey: (tab) => workspaces.getTabKey(tab),
           getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
           getTabContainerId,
+          persistedEssentials,
         });
-        controller.renderEssentials(essentials);
+        controller.renderEssentials(essentials, { onRemove: onRemoveEssential });
         controller.renderPinnedTabs(pinned, {
           onSelect: (item) => {
             if (item.tab) {
               globalThis.gBrowser.selectedTab = item.tab;
             }
           },
+          onPromoteEssential,
           onUnpin: (item) => {
             if (item.tab) {
               globalThis.gBrowser.unpinTab?.(item.tab);
@@ -1441,10 +1719,15 @@ function bootstrapInFirefox() {
           }
         },
         onOpenEssential: (item) => {
-          const tab = workspaces.findTabByKey(globalThis.gBrowser, item.key);
-          if (tab) {
-            globalThis.gBrowser.selectedTab = tab;
-          }
+          openEssentialItem(item, {
+            workspaces,
+            gBrowser: globalThis.gBrowser,
+            windowId,
+            sessionStore: getSessionStore(),
+            triggeringPrincipal:
+              globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.(),
+            onRender: () => renderSidebarSections(workspaces.getActiveWorkspaceId(windowId)),
+          });
         },
         onActivateResult: (item) => {
           if (item.kind === "workspace") {
