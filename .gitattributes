@@ -1,0 +1,5 @@
+# Keep LF line endings across all platforms (including Windows) so patch files,
+# mozconfigs, branding scripts, and shell scripts are never corrupted by CRLF.
+* text=auto eol=lf
+*.patch -text -eol
+patches/** -text -eol

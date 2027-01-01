@@ -36,6 +36,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Exclude build paths from Windows Defender
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $paths = @(
+            "${{ github.workspace }}",
+            "C:\mozilla-build",
+            "C:\Program Files (x86)\NSIS",
+            (Join-Path $env:USERPROFILE ".mozbuild"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Blood")
+          )
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p } catch { Write-Warning "Could not exclude ${p}: $_" }
+          }
+
       - name: Validate release tag against toolchain.toml
         id: meta
         shell: bash
@@ -103,6 +119,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Exclude build paths from Windows Defender
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $paths = @(
+            "${{ github.workspace }}",
+            "C:\mozilla-build",
+            "C:\Program Files (x86)\NSIS",
+            (Join-Path $env:USERPROFILE ".mozbuild"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Blood")
+          )
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p } catch { Write-Warning "Could not exclude ${p}: $_" }
+          }
+
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -136,15 +168,36 @@ jobs:
           chmod +x /tmp/appimagetool
           sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
 
+      - name: Cache Windows build tools (NSIS & MozillaBuild)
+        id: win-tools-cache
+        if: matrix.os == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\mozilla-build
+            C:\Program Files (x86)\NSIS
+          key: bloodhound-win-tools-v1
+
       - name: Install Windows build and packaging tools (NSIS & MozillaBuild)
         if: matrix.os == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          choco install -y nsis mozillabuild --no-progress
+          if ("${{ steps.win-tools-cache.outputs.cache-hit }}" -ne "true" -or -not (Test-Path "C:\mozilla-build\msys2\usr\bin\bash.exe") -or -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install -y nsis mozillabuild --no-progress
+          } else {
+            Write-Host "Using cached NSIS and MozillaBuild"
+          }
           echo "MOZILLABUILD=C:\mozilla-build" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           echo "C:\mozilla-build\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Cache pinned Blood compiler (POSIX)
+        if: matrix.os != 'windows'
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: bloodhound-blood-${{ matrix.id }}-${{ needs.validate.outputs.blood_version }}
 
       - name: Install pinned Blood compiler (POSIX)
         if: matrix.os != 'windows'
@@ -153,7 +206,9 @@ jobs:
           BLOOD_VERSION: ${{ needs.validate.outputs.blood_version }}
         run: |
           set -euo pipefail
-          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="v${BLOOD_VERSION}" sh
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="v${BLOOD_VERSION}" sh
+          fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           ACTUAL=$("$HOME/.blood/bin/blood" --version)
           echo "$ACTUAL"
@@ -162,6 +217,13 @@ jobs:
             *) echo "error: expected Blood $BLOOD_VERSION, got: $ACTUAL" >&2; exit 1 ;;
           esac
 
+      - name: Cache pinned Blood compiler (Windows)
+        if: matrix.os == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/Programs/Blood
+          key: bloodhound-blood-${{ matrix.id }}-${{ needs.validate.outputs.blood_version }}
+
       - name: Install pinned Blood compiler (Windows)
         if: matrix.os == 'windows'
         shell: pwsh
@@ -169,12 +231,15 @@ jobs:
           BLOOD_VERSION: ${{ needs.validate.outputs.blood_version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $installer = Join-Path $env:TEMP "blood-install.ps1"
-          Invoke-WebRequest -UseBasicParsing -Uri "https://blood-lang.org/install.ps1" -OutFile $installer
-          & $installer -Version "$env:BLOOD_VERSION" -NoPathUpdate -SkipDoctor
           $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
+          $bloodExe = Join-Path $bloodBin "blood.exe"
+          if (-not (Test-Path $bloodExe)) {
+            $installer = Join-Path $env:TEMP "blood-install.ps1"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://blood-lang.org/install.ps1" -OutFile $installer
+            & $installer -Version "$env:BLOOD_VERSION" -NoPathUpdate -SkipDoctor
+          }
           echo $bloodBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          $actual = & (Join-Path $bloodBin "blood.exe") --version
+          $actual = & $bloodExe --version
           Write-Host $actual
           if ($actual -notlike "*$($env:BLOOD_VERSION)*") {
             throw "Expected Blood $env:BLOOD_VERSION, got: $actual"
@@ -203,17 +268,26 @@ jobs:
           node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
 
       - name: Cache clean vendor/firefox source checkout
+        id: firefox-cache
         uses: actions/cache@v4
         with:
           path: vendor/firefox
           key: bloodhound-firefox-src-${{ matrix.os }}-${{ needs.validate.outputs.firefox_commit }}
+
+      - name: Cache Mach state and Firefox artifacts (~/.mozbuild)
+        uses: actions/cache@v4
+        with:
+          path: ~/.mozbuild
+          key: bloodhound-mozbuild-${{ matrix.id }}-${{ needs.validate.outputs.build_mode }}-${{ needs.validate.outputs.firefox_commit }}
+          restore-keys: |
+            bloodhound-mozbuild-${{ matrix.id }}-${{ needs.validate.outputs.build_mode }}-
 
       - name: Fetch pinned Firefox tree (POSIX)
         if: matrix.os != 'windows'
         shell: bash
         run: |
           set -euo pipefail
-          if [ -d vendor/firefox/.git ]; then
+          if [ "${{ steps.firefox-cache.outputs.cache-hit }}" != "true" ] && [ -d vendor/firefox/.git ]; then
             git -C vendor/firefox reset --hard bloodhound-base
             git -C vendor/firefox clean -fdx
           fi
@@ -252,7 +326,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if (Test-Path "vendor\firefox\.git") {
+          if ("${{ steps.firefox-cache.outputs.cache-hit }}" -ne "true" -and (Test-Path "vendor\firefox\.git")) {
             git -C vendor/firefox reset --hard bloodhound-base
             git -C vendor/firefox clean -fdx
           }
@@ -287,7 +361,7 @@ jobs:
           Get-ChildItem build\dist
 
       - name: Clean build objdirs before cache save
-        if: always()
+        if: always() && steps.firefox-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
