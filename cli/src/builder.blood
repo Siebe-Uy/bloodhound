@@ -491,15 +491,33 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     if mode == cli.config.BuildMode.Artifact {
         let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
         if platform.os == cli.config.HostOs.Windows {
+            let mozbuild = std.os.env("MOZILLABUILD") ?? "C:\\mozilla-build"
+            let mb_bash = path_join(mozbuild, "msys2\\usr\\bin\\bash.exe")
+            let has_mb = std.sys.Fs.exists(mb_bash) catch { _ => false }
             let rev = cli.config.ps_escape_single(tc.firefox_commit)
-            let ps_cmd = "$$env:MOZ_ARTIFACT_REVISION='$rev'; python mach build; exit $$LASTEXITCODE"
-            run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
+            if has_mb {
+                let esc_bash = cli.config.ps_escape_single(mb_bash)
+                let ps_cmd = "$$env:MOZ_ARTIFACT_REVISION='$rev'; $$env:CHERE_INVOKING='1'; & '$esc_bash' -lc './mach build'; exit $$LASTEXITCODE"
+                run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
+            } else {
+                let ps_cmd = "$$env:MOZ_ARTIFACT_REVISION='$rev'; python mach build; exit $$LASTEXITCODE"
+                run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
+            }
         } else {
             run_inherit("env", ["MOZ_ARTIFACT_REVISION=${tc.firefox_commit}", "./mach", "build"], vendor)?
         }
     } else {
         if platform.os == cli.config.HostOs.Windows {
-            run_inherit("python", ["mach", "build"], vendor)?
+            let mozbuild = std.os.env("MOZILLABUILD") ?? "C:\\mozilla-build"
+            let mb_bash = path_join(mozbuild, "msys2\\usr\\bin\\bash.exe")
+            let has_mb = std.sys.Fs.exists(mb_bash) catch { _ => false }
+            if has_mb {
+                let esc_bash = cli.config.ps_escape_single(mb_bash)
+                let ps_cmd = "$$env:CHERE_INVOKING='1'; & '$esc_bash' -lc './mach build'; exit $$LASTEXITCODE"
+                run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
+            } else {
+                run_inherit("python", ["mach", "build"], vendor)?
+            }
         } else {
             run_inherit("./mach", ["build"], vendor)?
         }
@@ -542,7 +560,8 @@ priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys
         std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
         std.sys.Fs.make_dir_all(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
 
-        run_inherit("cp", ["-R", app_path.clone(), staged_app.clone()], root)?
+        // Dereference Firefox objdir framework symlinks so codesign --deep succeeds.
+        run_inherit("cp", ["-RL", app_path.clone(), staged_app.clone()], root)?
         run_inherit("codesign", ["--force", "--deep", "-s", "-", staged_app.clone()], root)?
         run_inherit("codesign", ["--verify", "--deep", "--strict", staged_app.clone()], root)?
 

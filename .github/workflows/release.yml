@@ -146,12 +146,15 @@ jobs:
           chmod +x /tmp/appimagetool
           sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
 
-      - name: Install Windows packaging tools (NSIS)
+      - name: Install Windows build and packaging tools (NSIS & MozillaBuild)
         if: matrix.os == 'windows'
         shell: pwsh
         run: |
-          choco install -y nsis --no-progress
+          $ErrorActionPreference = "Stop"
+          choco install -y nsis mozillabuild --no-progress
+          echo "MOZILLABUILD=C:\mozilla-build" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\mozilla-build\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install pinned Blood compiler (POSIX)
         if: matrix.os != 'windows'
@@ -215,11 +218,9 @@ jobs:
           path: vendor/firefox
           key: bloodhound-firefox-src-${{ matrix.os }}-${{ needs.validate.outputs.firefox_commit }}
 
-      - name: Fetch, build, and package (POSIX)
+      - name: Fetch pinned Firefox tree (POSIX)
         if: matrix.os != 'windows'
         shell: bash
-        env:
-          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
         run: |
           set -euo pipefail
           if [ -d vendor/firefox/.git ]; then
@@ -227,21 +228,38 @@ jobs:
             git -C vendor/firefox clean -fdx
           fi
           ./build/bloodhound fetch
+
+      - name: Build Bloodhound (POSIX)
+        if: matrix.os != 'windows'
+        shell: bash
+        env:
+          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
+        run: |
+          set -euo pipefail
           if [ "$BUILD_MODE" = "release" ]; then
             ./build/bloodhound build release
-            ./build/bloodhound package release
           else
             ./build/bloodhound build dev
+          fi
+
+      - name: Package Bloodhound (POSIX)
+        if: matrix.os != 'windows'
+        shell: bash
+        env:
+          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_MODE" = "release" ]; then
+            ./build/bloodhound package release
+          else
             ./build/bloodhound package dev
           fi
           rm -f build/dist/SHA256SUMS.txt
           ls -lh build/dist
 
-      - name: Fetch, build, and package (Windows)
+      - name: Fetch pinned Firefox tree (Windows)
         if: matrix.os == 'windows'
         shell: pwsh
-        env:
-          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
         run: |
           $ErrorActionPreference = "Stop"
           if (Test-Path "vendor\firefox\.git") {
@@ -249,11 +267,30 @@ jobs:
             git -C vendor/firefox clean -fdx
           }
           .\build\bloodhound.exe fetch
+
+      - name: Build Bloodhound (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
           if ($env:BUILD_MODE -eq "release") {
             .\build\bloodhound.exe build release
-            .\build\bloodhound.exe package release
           } else {
             .\build\bloodhound.exe build dev
+          }
+
+      - name: Package Bloodhound (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:BUILD_MODE -eq "release") {
+            .\build\bloodhound.exe package release
+          } else {
             .\build\bloodhound.exe package dev
           }
           Remove-Item -LiteralPath "build\dist\SHA256SUMS.txt" -ErrorAction SilentlyContinue
