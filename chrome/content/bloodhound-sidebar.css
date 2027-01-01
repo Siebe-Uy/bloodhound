@@ -1259,6 +1259,31 @@
   transition: width var(--bh-duration-fast) var(--bh-ease-out);
 }
 
+/* ==========================================================================
+ * Drag-and-Drop Indicators (Surgical Crimson Drop Line & Container Target)
+ * ========================================================================== */
+
+#bloodhound-sidebar [data-dragging="true"] {
+  opacity: 0.45;
+}
+
+#bloodhound-sidebar [data-drop-position="before"] {
+  border-top: 2px solid var(--bh-accent);
+  box-sizing: border-box;
+}
+
+#bloodhound-sidebar [data-drop-position="after"] {
+  border-bottom: 2px solid var(--bh-accent);
+  box-sizing: border-box;
+}
+
+#bloodhound-sidebar [data-drop-target="true"] {
+  border: 1px solid var(--bh-accent);
+  background: var(--bh-crimson-soft);
+  border-radius: var(--bh-radius-sm);
+  box-sizing: border-box;
+}
+
 @media (prefers-reduced-motion: reduce) {
   #bloodhound-sidebar[data-mode="compact"],
   .bloodhound-icon-button,
