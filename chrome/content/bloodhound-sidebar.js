@@ -404,6 +404,9 @@ export function createSidebarController(deps = {}) {
         btn.className = "bloodhound-workspace-pill";
         btn.setAttribute?.("type", "button");
         btn.setAttribute?.("data-workspace-id", String(ws.id));
+        if (ws.color) {
+          btn.setAttribute?.("data-color", String(ws.color));
+        }
         btn.setAttribute?.("aria-pressed", String(ws.id === activeWorkspaceId));
         btn.textContent = ws.name || `WS ${ws.id}`;
         btn.addEventListener?.("click", () => onSwitchWorkspace(ws.id));
@@ -494,7 +497,8 @@ export function createSidebarController(deps = {}) {
           }
           return;
         }
-        if (evt.metaKey && evt.altKey && !evt.ctrlKey && !evt.shiftKey && key === "s") {
+        const isKeyS = evt.code === "KeyS" || key === "s";
+        if (evt.metaKey && evt.altKey && !evt.ctrlKey && !evt.shiftKey && isKeyS) {
           evt.preventDefault?.();
           if (mode === "compact") {
             controller.setMode("expanded");

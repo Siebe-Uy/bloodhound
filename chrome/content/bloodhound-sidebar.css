@@ -1,18 +1,146 @@
-/* Bloodhound single-toolbar vertical sidebar, compact auto-hide, Split View, and Cmd+K switcher.
- * Intentionally avoids backdrop-filter blur, animated gradients, and continuous animations.
- */
+/* ==========================================================================
+ * Bloodhound Browser — Precision Instrument Chrome Stylesheet
+ * Follows DESIGN.md & docs/brand/tokens.css:
+ *   - Default Dark: Obsidian Precision (#0D0E12 canvas, #13151B sidebar, #1A1D25 surface)
+ *   - Light Parity: Crisp Alabaster (#FFFFFF canvas, #F7F7F9 sidebar, #EFEFF3 surface)
+ *   - Brand Signal: Surgical Crimson (#D91F3E) for active indicators & focus rings
+ *   - Strictly flat matte surfaces + 1px hairlines (zero backdrop-filter blur,
+ *     zero decorative gradients, zero continuous animations)
+ * ========================================================================== */
 
 :root {
-  --bh-sidebar-width: 248px;
+  /* Brand Core */
+  --bh-crimson-500: #D91F3E;
+  --bh-crimson-400: #F03656;
+  --bh-crimson-600: #B81430;
+  --bh-crimson-soft: rgba(217, 31, 62, 0.14);
+  --bh-crimson-border: rgba(217, 31, 62, 0.36);
+
+  /* Neutral Scale (Obsidian -> Alabaster) */
+  --bh-obsidian-950: #090A0D;
+  --bh-obsidian-900: #0D0E12;
+  --bh-obsidian-850: #13151B;
+  --bh-obsidian-800: #1A1D25;
+  --bh-obsidian-700: #242834;
+  --bh-obsidian-600: #333847;
+  --bh-zinc-400: #8E95A8;
+  --bh-zinc-300: #B8BECE;
+  --bh-zinc-100: #F4F4F6;
+  --bh-white: #FFFFFF;
+
+  /* Light Mode Neutrals */
+  --bh-paper-50: #F7F7F9;
+  --bh-paper-100: #EFEFF3;
+  --bh-paper-200: #E2E4EB;
+  --bh-ink-900: #111318;
+  --bh-ink-600: #4B5162;
+
+  /* Semantic Status */
+  --bh-status-ok: #10B981;
+  --bh-status-warn: #F59E0B;
+  --bh-status-err: #EF4444;
+  --bh-status-info: #3B82F6;
+
+  /* Typography */
+  --bh-font-display: 'Space Grotesk', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --bh-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --bh-font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace;
+
+  /* Radii */
+  --bh-radius-xs: 4px;
+  --bh-radius-sm: 6px;
+  --bh-radius-md: 10px;
+  --bh-radius-lg: 14px;
+
+  /* Motion */
+  --bh-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --bh-duration-fast: 110ms;
+  --bh-duration-base: 180ms;
+
+  /* Layout (4px base grid) */
+  --bh-sidebar-width: 240px;
   --bh-sidebar-collapsed-width: 52px;
   --bh-edge-width: 6px;
-  --bh-bg: Canvas;
-  --bh-fg: CanvasText;
-  --bh-border: color-mix(in srgb, CanvasText 14%, transparent);
-  --bh-surface-hover: color-mix(in srgb, CanvasText 8%, transparent);
-  --bh-surface-active: color-mix(in srgb, AccentColor 18%, transparent);
-  --bh-accent: AccentColor;
+
+  /* Default Theme: Dark (Obsidian Precision) */
+  --bh-bg-canvas: var(--bh-obsidian-900);
+  --bh-bg-chrome: var(--bh-obsidian-850);
+  --bh-bg-surface: var(--bh-obsidian-800);
+  --bh-bg-elevated: var(--bh-obsidian-700);
+  --bh-border-subtle: rgba(255, 255, 255, 0.08);
+  --bh-border-strong: rgba(255, 255, 255, 0.16);
+  --bh-text-primary: var(--bh-zinc-100);
+  --bh-text-secondary: var(--bh-zinc-400);
+  --bh-accent: var(--bh-crimson-500);
+  --bh-accent-hover: var(--bh-crimson-400);
+  --bh-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bh-bg-canvas: var(--bh-white);
+    --bh-bg-chrome: var(--bh-paper-50);
+    --bh-bg-surface: var(--bh-paper-100);
+    --bh-bg-elevated: var(--bh-white);
+    --bh-border-subtle: rgba(17, 19, 24, 0.09);
+    --bh-border-strong: rgba(17, 19, 24, 0.18);
+    --bh-text-primary: var(--bh-ink-900);
+    --bh-text-secondary: var(--bh-ink-600);
+    --bh-accent: var(--bh-crimson-500);
+    --bh-accent-hover: var(--bh-crimson-600);
+    --bh-shadow-popover: 0 12px 32px rgba(17, 19, 24, 0.12);
+  }
+}
+
+:root[data-theme="light"] {
+  --bh-bg-canvas: var(--bh-white);
+  --bh-bg-chrome: var(--bh-paper-50);
+  --bh-bg-surface: var(--bh-paper-100);
+  --bh-bg-elevated: var(--bh-white);
+  --bh-border-subtle: rgba(17, 19, 24, 0.09);
+  --bh-border-strong: rgba(17, 19, 24, 0.18);
+  --bh-text-primary: var(--bh-ink-900);
+  --bh-text-secondary: var(--bh-ink-600);
+  --bh-accent: var(--bh-crimson-500);
+  --bh-accent-hover: var(--bh-crimson-600);
+  --bh-shadow-popover: 0 12px 32px rgba(17, 19, 24, 0.12);
+}
+
+/* ==========================================================================
+ * Frameless Zen-like Chrome: Hide Firefox's Top Toolbox & Stock Sidebar
+ * ========================================================================== */
+
+:root:has(#bloodhound-sidebar) {
+  background-color: var(--bh-bg-canvas) !important;
+  --chrome-content-separator-color: transparent !important;
+  --toolbar-bgcolor: var(--bh-bg-chrome) !important;
+  --toolbar-color: var(--bh-text-primary) !important;
+  --lwt-accent-color: var(--bh-bg-chrome) !important;
+}
+
+:root:has(#bloodhound-sidebar) #navigator-toolbox,
+:root:has(#bloodhound-sidebar) :is(#TabsToolbar, #nav-bar, #PersonalToolbar, #sidebar-container, #sidebar-launcher-splitter, #sidebar-splitter) {
+  display: none !important;
+  visibility: collapse !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+}
+
+:root:has(#bloodhound-sidebar) #browser,
+:root:has(#bloodhound-sidebar) #appcontent,
+:root:has(#bloodhound-sidebar) #tabbrowser-tabbox {
+  background-color: var(--bh-bg-canvas) !important;
+  border: 0 !important;
+}
+
+/* ==========================================================================
+ * Single-Toolbar Vertical Sidebar (Level 1 Chrome)
+ * ========================================================================== */
 
 #bloodhound-sidebar-edge {
   position: fixed;
@@ -24,33 +152,28 @@
   pointer-events: auto;
 }
 
-/* Collapse stock horizontal toolbars and stock sidebar when Bloodhound sidebar is mounted. */
-:root:has(#bloodhound-sidebar) :is(#TabsToolbar, #nav-bar, #PersonalToolbar, #sidebar-container, #sidebar-launcher-splitter) {
-  visibility: collapse;
-  height: 0;
-  min-height: 0;
-  overflow: hidden;
-  padding: 0;
-  margin: 0;
-  border: 0;
-}
-
 #bloodhound-sidebar {
   display: flex;
   flex-direction: column;
   width: var(--bh-sidebar-width);
-  min-width: 0;
-  padding: 8px;
+  min-width: var(--bh-sidebar-width);
+  padding: 12px 8px 8px;
   gap: 8px;
-  background: var(--bh-bg);
-  color: var(--bh-fg);
-  border-inline-end: 1px solid var(--bh-border);
+  background: var(--bh-bg-chrome);
+  color: var(--bh-text-primary);
+  font-family: var(--bh-font-sans);
+  font-size: 13px;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  border-inline-end: 1px solid var(--bh-border-subtle);
   box-sizing: border-box;
   z-index: 100;
+  user-select: none;
 }
 
 #bloodhound-sidebar[data-mode="collapsed"] {
   width: var(--bh-sidebar-collapsed-width);
+  min-width: var(--bh-sidebar-collapsed-width);
   padding-inline: 6px;
 }
 
@@ -60,8 +183,9 @@
   left: 0;
   bottom: 0;
   transform: translateX(-100%);
-  transition: transform 120ms ease-out;
-  box-shadow: 0 4px 16px color-mix(in srgb, CanvasText 16%, transparent);
+  transition: transform var(--bh-duration-base) var(--bh-ease-out);
+  border-inline-end: 1px solid var(--bh-border-strong);
+  box-shadow: var(--bh-shadow-popover);
 }
 
 #bloodhound-sidebar[data-mode="compact"][data-revealed="true"],
@@ -69,10 +193,14 @@
   transform: translateX(0);
 }
 
+/* ==========================================================================
+ * Top Toolbar: macOS Traffic Lights, Nav Controls, Actions, and Mono URL Bar
+ * ========================================================================== */
+
 #bloodhound-sidebar-toolbar {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 #bloodhound-window-controls {
@@ -80,7 +208,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  min-height: 24px;
+  min-height: 28px;
+  padding-inline: 2px;
   -moz-window-dragging: drag;
 }
 
@@ -91,33 +220,50 @@
   -moz-window-dragging: no-drag;
 }
 
+#bloodhound-window-controls .titlebar-buttonbox-container {
+  display: flex !important;
+  align-items: center;
+  visibility: visible !important;
+}
+
 #bloodhound-sidebar-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   margin-inline-start: auto;
 }
 
 .bloodhound-icon-button,
 .bloodhound-workspace-add {
-  padding: 2px 6px;
-  border: 1px solid var(--bh-border);
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--bh-radius-sm);
   background: transparent;
-  color: var(--bh-fg);
-  font-size: 12px;
-  line-height: 1.2;
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-sans);
+  font-size: 13px;
+  line-height: 1;
   cursor: pointer;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out),
+              border-color var(--bh-duration-fast) var(--bh-ease-out);
 }
 
 .bloodhound-icon-button:hover,
 .bloodhound-workspace-add:hover {
-  background: var(--bh-surface-hover);
+  background: var(--bh-bg-elevated);
+  color: var(--bh-text-primary);
 }
 
 .bloodhound-icon-button[aria-pressed="true"] {
-  background: var(--bh-surface-active);
-  border-color: var(--bh-accent);
+  background: var(--bh-crimson-soft);
+  border-color: var(--bh-crimson-border);
+  color: var(--bh-text-primary);
 }
 
 #bloodhound-nav-slot,
@@ -128,211 +274,391 @@
   gap: 4px;
 }
 
+#bloodhound-nav-slot:empty,
+#bloodhound-extensions-slot:empty,
+#bloodhound-essentials:empty,
+#bloodhound-pinned-tabs:empty {
+  display: none;
+}
+
+#bloodhound-nav-slot toolbarbutton,
+#bloodhound-extensions-slot toolbarbutton {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: var(--bh-radius-sm) !important;
+  color: var(--bh-text-secondary) !important;
+  fill: currentColor !important;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+#bloodhound-nav-slot toolbarbutton:hover,
+#bloodhound-extensions-slot toolbarbutton:hover {
+  background: var(--bh-bg-elevated) !important;
+  color: var(--bh-text-primary) !important;
+}
+
+/* Precision Instrument URL Bar (32px, JetBrains Mono, Crimson Focus Ring) */
 #bloodhound-urlbar-slot {
   width: 100%;
   min-width: 0;
 }
 
+#bloodhound-urlbar-slot #urlbar-container {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  min-height: 32px !important;
+  --urlbar-container-height: 32px;
+  --urlbar-min-height: 32px;
+}
+
+#bloodhound-urlbar-slot #urlbar {
+  width: 100% !important;
+  min-height: 32px !important;
+  top: 0 !important;
+  font-family: var(--bh-font-mono) !important;
+  font-size: 12.5px !important;
+  color: var(--bh-text-primary) !important;
+  --urlbar-box-bgcolor: var(--bh-bg-canvas);
+  --urlbar-box-hover-bgcolor: var(--bh-bg-elevated);
+  --urlbar-box-focus-bgcolor: var(--bh-bg-canvas);
+}
+
+#bloodhound-urlbar-slot #urlbar-background {
+  background-color: var(--bh-bg-canvas) !important;
+  border: 1px solid var(--bh-border-subtle) !important;
+  border-radius: var(--bh-radius-sm) !important;
+  box-shadow: none !important;
+  transition: border-color var(--bh-duration-fast) var(--bh-ease-out),
+              box-shadow var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+#bloodhound-urlbar-slot #urlbar:hover > #urlbar-background {
+  border-color: var(--bh-border-strong) !important;
+}
+
+#bloodhound-urlbar-slot #urlbar[focused="true"] > #urlbar-background {
+  border-color: var(--bh-accent) !important;
+  box-shadow: 0 0 0 2px var(--bh-crimson-soft) !important;
+}
+
+#bloodhound-urlbar-slot #urlbar[open] > #urlbar-background {
+  background-color: var(--bh-bg-surface) !important;
+  border-color: var(--bh-border-strong) !important;
+  border-radius: var(--bh-radius-md) !important;
+  box-shadow: var(--bh-shadow-popover) !important;
+}
+
+#bloodhound-urlbar-slot #urlbar-input {
+  font-family: var(--bh-font-mono) !important;
+  font-size: 12.5px !important;
+  color: var(--bh-text-primary) !important;
+}
+
+#bloodhound-urlbar-slot #urlbar-input::placeholder {
+  color: var(--bh-text-secondary) !important;
+}
+
+#bloodhound-urlbar-slot :is(#tracking-protection-icon-container, #identity-icon-label) {
+  display: none !important;
+}
+
+/* ==========================================================================
+ * Essentials Strip (36x36px Square Tiles)
+ * ========================================================================== */
+
 #bloodhound-essentials {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
   gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--bh-border-subtle);
 }
 
 .bloodhound-essential-item {
   height: 36px;
-  border: 1px solid var(--bh-border);
+  min-width: 36px;
+  border: 1px solid var(--bh-border-subtle);
   border-radius: 8px;
-  background: var(--bh-bg);
-  color: var(--bh-fg);
+  background: var(--bh-bg-surface);
+  color: var(--bh-text-primary);
+  font-family: var(--bh-font-sans);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out),
+              border-color var(--bh-duration-fast) var(--bh-ease-out);
 }
 
 .bloodhound-essential-item:hover {
-  background: var(--bh-surface-hover);
+  background: var(--bh-bg-elevated);
+  border-color: var(--bh-border-strong);
 }
 
-#bloodhound-pinned-tabs,
+/* ==========================================================================
+ * Pinned Tabs & Vertical Tab List (32px rows, 2px Crimson Active Bar)
+ * ========================================================================== */
+
+#bloodhound-pinned-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--bh-border-subtle);
+}
+
 #bloodhound-tab-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.bloodhound-pinned-tab-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.bloodhound-pinned-tab-item {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--bh-fg);
-  font-size: 12px;
-  text-align: start;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.bloodhound-pinned-tab-item:hover {
-  background: var(--bh-surface-hover);
-}
-
-.bloodhound-pinned-tab-unpin {
-  flex: 0 0 auto;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--bh-fg);
-  cursor: pointer;
-}
-
-.bloodhound-pinned-tab-unpin:hover {
-  background: var(--bh-surface-hover);
-}
-
-#bloodhound-tab-list {
   flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--bh-border-strong) transparent;
 }
 
+.bloodhound-pinned-tab-row,
 .bloodhound-tab-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
-  border-radius: 6px;
+  height: 32px;
+  min-height: 32px;
+  gap: 2px;
+  padding-inline-end: 4px;
+  border-radius: var(--bh-radius-sm);
+  background: transparent;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out);
 }
 
+.bloodhound-pinned-tab-row:hover,
+.bloodhound-tab-row:hover {
+  background: var(--bh-bg-surface);
+}
+
+/* Active tab: Level 2 surface + 2px left crimson signal bar */
 .bloodhound-tab-row[data-active="true"] {
-  background: var(--bh-surface-active);
+  background: var(--bh-bg-surface);
 }
 
+.bloodhound-tab-row[data-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--bh-accent);
+}
+
+.bloodhound-tab-row[data-active="true"] .bloodhound-tab-item {
+  color: var(--bh-text-primary);
+  font-weight: 500;
+}
+
+/* Suspended / Discarded tab: 55% opacity per DESIGN.md */
 .bloodhound-tab-row[data-discarded="true"] .bloodhound-tab-item {
-  opacity: 0.65;
+  opacity: 0.55;
 }
 
+.bloodhound-pinned-tab-item,
 .bloodhound-tab-item {
   flex: 1 1 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-  padding: 5px 8px;
+  height: 32px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--bh-radius-sm);
   background: transparent;
-  color: var(--bh-fg);
-  font-size: 12px;
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-sans);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
   text-align: start;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+  transition: color var(--bh-duration-fast) var(--bh-ease-out);
 }
 
-.bloodhound-tab-item:hover {
-  background: var(--bh-surface-hover);
+.bloodhound-pinned-tab-row:hover .bloodhound-pinned-tab-item,
+.bloodhound-tab-row:hover .bloodhound-tab-item {
+  color: var(--bh-text-primary);
 }
 
 .bloodhound-tab-badge {
   flex: 0 0 auto;
-  font-size: 10px;
-  opacity: 0.8;
+  font-family: var(--bh-font-mono);
+  font-size: 11px;
+  color: var(--bh-text-secondary);
 }
 
+/* Hover-only row controls so inactive tabs stay visually quiet */
+.bloodhound-pinned-tab-unpin,
 .bloodhound-tab-pin,
 .bloodhound-tab-split,
 .bloodhound-tab-close {
   flex: 0 0 auto;
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--bh-radius-xs);
   background: transparent;
-  color: var(--bh-fg);
+  color: var(--bh-text-secondary);
+  font-size: 12px;
+  line-height: 1;
   cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--bh-duration-fast) var(--bh-ease-out),
+              background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out);
 }
 
-.bloodhound-tab-pin,
-.bloodhound-tab-split {
-  opacity: 0.7;
-}
-
+.bloodhound-pinned-tab-row:hover .bloodhound-pinned-tab-unpin,
+.bloodhound-pinned-tab-row:focus-within .bloodhound-pinned-tab-unpin,
 .bloodhound-tab-row:hover .bloodhound-tab-pin,
 .bloodhound-tab-row:hover .bloodhound-tab-split,
-.bloodhound-tab-pin:focus-visible,
-.bloodhound-tab-split:focus-visible {
+.bloodhound-tab-row:hover .bloodhound-tab-close,
+.bloodhound-tab-row:focus-within .bloodhound-tab-pin,
+.bloodhound-tab-row:focus-within .bloodhound-tab-split,
+.bloodhound-tab-row:focus-within .bloodhound-tab-close {
   opacity: 1;
 }
 
+.bloodhound-pinned-tab-unpin:hover,
 .bloodhound-tab-pin:hover,
 .bloodhound-tab-split:hover,
 .bloodhound-tab-close:hover {
-  background: var(--bh-surface-hover);
+  background: var(--bh-bg-elevated);
+  color: var(--bh-text-primary);
 }
 
 .bloodhound-new-tab-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
   margin-top: 4px;
-  padding: 5px 8px;
-  border: 1px dashed var(--bh-border);
-  border-radius: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--bh-radius-sm);
   background: transparent;
-  color: var(--bh-fg);
-  font-size: 12px;
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-sans);
+  font-size: 13px;
   text-align: start;
   cursor: pointer;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out);
 }
 
 .bloodhound-new-tab-button:hover {
-  background: var(--bh-surface-hover);
+  background: var(--bh-bg-surface);
+  color: var(--bh-text-primary);
 }
+
+/* ==========================================================================
+ * Workspace Switcher (Bottom Bar, 28px Pills, 6px Radius, Container Dot)
+ * ========================================================================== */
 
 #bloodhound-workspace-switcher {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--bh-border);
+  padding-top: 8px;
+  border-top: 1px solid var(--bh-border-subtle);
   overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .bloodhound-workspace-pill {
-  padding: 4px 8px;
-  border: 1px solid var(--bh-border);
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--bh-radius-sm);
   background: transparent;
-  color: var(--bh-fg);
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-sans);
   font-size: 12px;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out),
+              border-color var(--bh-duration-fast) var(--bh-ease-out);
 }
 
+.bloodhound-workspace-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bh-text-secondary);
+  flex: 0 0 auto;
+}
+
+.bloodhound-workspace-pill[data-color="blue"]::before { background: #3B82F6; }
+.bloodhound-workspace-pill[data-color="turquoise"]::before { background: #14B8A6; }
+.bloodhound-workspace-pill[data-color="green"]::before { background: #10B981; }
+.bloodhound-workspace-pill[data-color="yellow"]::before { background: #F59E0B; }
+.bloodhound-workspace-pill[data-color="orange"]::before { background: #F97316; }
+.bloodhound-workspace-pill[data-color="red"]::before { background: #EF4444; }
+.bloodhound-workspace-pill[data-color="pink"]::before { background: #EC4899; }
+.bloodhound-workspace-pill[data-color="purple"]::before { background: #A855F7; }
+
 .bloodhound-workspace-pill:hover {
-  background: var(--bh-surface-hover);
+  background: var(--bh-bg-surface);
+  color: var(--bh-text-primary);
 }
 
 .bloodhound-workspace-pill[aria-pressed="true"] {
-  background: var(--bh-surface-active);
-  border-color: var(--bh-accent);
-  font-weight: 600;
+  background: var(--bh-crimson-soft);
+  border-color: var(--bh-crimson-border);
+  color: var(--bh-text-primary);
+  font-weight: 500;
 }
 
-/* Flat horizontal Split View on #tabbrowser-tabpanels (1..=4 native <browser> panes) */
+.bloodhound-workspace-pill[aria-pressed="true"]::before {
+  background: var(--bh-accent);
+}
+
+.bloodhound-workspace-add {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+}
+
+/* ==========================================================================
+ * Flat Horizontal Split View (1px Hairline -> 2px Crimson on Hover)
+ * ========================================================================== */
+
 #tabbrowser-tabpanels.bloodhound-split-active {
   display: flex;
   flex-direction: row;
   align-items: stretch;
   width: 100%;
   height: 100%;
+  background: var(--bh-bg-canvas);
 }
 
 #tabbrowser-tabpanels.bloodhound-split-active > [data-bloodhound-split-pane="true"] {
@@ -343,12 +669,12 @@
   visibility: visible !important;
   min-width: 0;
   min-height: 0;
-  border: 2px solid transparent;
+  border: 0;
   box-sizing: border-box;
 }
 
 #tabbrowser-tabpanels.bloodhound-split-active > [data-bloodhound-split-focused="true"] {
-  border-color: var(--bh-accent);
+  box-shadow: inset 0 2px 0 0 var(--bh-accent);
 }
 
 #tabbrowser-tabpanels.bloodhound-split-active > .bloodhound-split-divider {
@@ -361,28 +687,45 @@
 }
 
 .bloodhound-split-divider {
-  flex: 0 0 4px;
-  background: var(--bh-border);
+  position: relative;
+  flex: 0 0 1px;
+  background: var(--bh-border-subtle);
   cursor: col-resize;
   user-select: none;
+  z-index: 10;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+.bloodhound-split-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -2px;
+  right: -2px;
 }
 
 .bloodhound-split-divider:hover {
+  flex-basis: 2px;
   background: var(--bh-accent);
 }
 
-/* Cmd+K instant fuzzy quick-switcher */
+/* ==========================================================================
+ * Cmd+K Instant Fuzzy Quick-Switcher (Level 3 Floating Palette)
+ * ========================================================================== */
+
 #bloodhound-quick-switcher {
   position: fixed;
-  top: 18vh;
+  top: 16vh;
   left: 50%;
   transform: translateX(-50%);
-  width: min(520px, 90vw);
-  background: var(--bh-bg);
-  color: var(--bh-fg);
-  border: 1px solid var(--bh-border);
-  border-radius: 10px;
-  box-shadow: 0 8px 28px color-mix(in srgb, CanvasText 20%, transparent);
+  width: min(540px, 90vw);
+  background: var(--bh-bg-surface);
+  color: var(--bh-text-primary);
+  font-family: var(--bh-font-sans);
+  border: 1px solid var(--bh-border-strong);
+  border-radius: var(--bh-radius-md);
+  box-shadow: var(--bh-shadow-popover);
   padding: 8px;
   z-index: 200;
 }
@@ -393,20 +736,34 @@
 
 #bloodhound-quick-switcher-input {
   width: 100%;
-  padding: 8px 10px;
+  height: 36px;
+  padding: 0 12px;
   box-sizing: border-box;
-  border: 1px solid var(--bh-border);
-  border-radius: 6px;
-  background: var(--bh-bg);
-  color: var(--bh-fg);
-  font-size: 14px;
+  border: 1px solid var(--bh-border-subtle);
+  border-radius: var(--bh-radius-sm);
+  background: var(--bh-bg-canvas);
+  color: var(--bh-text-primary);
+  font-family: var(--bh-font-mono);
+  font-size: 13px;
+  outline: none;
+  transition: border-color var(--bh-duration-fast) var(--bh-ease-out),
+              box-shadow var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+#bloodhound-quick-switcher-input:focus {
+  border-color: var(--bh-accent);
+  box-shadow: 0 0 0 2px var(--bh-crimson-soft);
+}
+
+#bloodhound-quick-switcher-input::placeholder {
+  color: var(--bh-text-secondary);
 }
 
 #bloodhound-quick-switcher-results {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-top: 6px;
+  margin-top: 8px;
   max-height: 320px;
   overflow-y: auto;
 }
@@ -416,23 +773,39 @@
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 6px 10px;
+  height: 32px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--bh-radius-sm);
   background: transparent;
-  color: var(--bh-fg);
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-sans);
   font-size: 13px;
   text-align: start;
   cursor: pointer;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out);
 }
 
-.bloodhound-quick-switcher-item:hover,
+.bloodhound-quick-switcher-item:hover {
+  background: var(--bh-bg-elevated);
+  color: var(--bh-text-primary);
+}
+
 .bloodhound-quick-switcher-item[aria-selected="true"] {
-  background: var(--bh-surface-active);
+  background: var(--bh-crimson-soft);
+  color: var(--bh-text-primary);
+  font-weight: 500;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #bloodhound-sidebar[data-mode="compact"] {
+  #bloodhound-sidebar[data-mode="compact"],
+  .bloodhound-icon-button,
+  .bloodhound-workspace-add,
+  .bloodhound-tab-row,
+  .bloodhound-tab-item,
+  .bloodhound-workspace-pill,
+  .bloodhound-split-divider {
     transition: none;
   }
 }

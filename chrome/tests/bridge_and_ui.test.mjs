@@ -1097,11 +1097,11 @@ describe("bloodhound-sidebar controller", () => {
     controller.setExtensionPopupOpen(false);
     assert.equal(sidebar.getAttribute("data-revealed"), "false");
 
-    // Cmd+Alt+S toggles cleanly between compact and expanded
-    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, key: "s" });
+    // Cmd+Alt+S toggles cleanly between compact and expanded (including macOS Option+S -> "ß")
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyS", key: "ß" });
     assert.equal(sidebar.getAttribute("data-mode"), "expanded");
     assert.equal(sidebar.getAttribute("data-revealed"), "true");
-    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, key: "s" });
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyS", key: "ß" });
     assert.equal(sidebar.getAttribute("data-mode"), "compact");
     assert.equal(sidebar.getAttribute("data-revealed"), "false");
     // Cmd+Shift+S (Firefox Screenshot) must NOT toggle compact mode
