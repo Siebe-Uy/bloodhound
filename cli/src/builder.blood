@@ -356,10 +356,18 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.E
         }
         std.sys.Stdio.eprintln("Verified Firefox tarball SHA-256: $actual_sha")
 
-        run_inherit("tar", ["-xzf", tarball.clone(), "--strip-components=1", "-C", vendor.clone()], root)?
+        let tar_bin = if platform.os == cli.config.HostOs.Windows {
+            "C:\\Windows\\System32\\tar.exe"
+        } else {
+            "tar"
+        }
+        run_inherit(tar_bin, ["-xzf", tarball.clone(), "--strip-components=1", "-C", vendor.clone()], root)?
         std.sys.Fs.remove(tarball) catch { e => fail BuilderError.Io { path: tarball, message: e.kind.message() } }
 
         run_inherit("git", ["init", "-q"], vendor)?
+        if platform.os == cli.config.HostOs.Windows {
+            run_inherit("git", ["config", "core.longpaths", "true"], vendor)?
+        }
         run_inherit("git", ["add", "-A"], vendor)?
         run_inherit(
             "git",
@@ -494,14 +502,13 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
             let mozbuild = std.os.env("MOZILLABUILD") ?? "C:\\mozilla-build"
             let mb_bash = path_join(mozbuild, "msys2\\usr\\bin\\bash.exe")
             let has_mb = std.sys.Fs.exists(mb_bash) catch { _ => false }
-            let rev = cli.config.ps_escape_single(tc.firefox_commit)
             if has_mb {
-                let esc_bash = cli.config.ps_escape_single(mb_bash)
-                let ps_cmd = "$$env:MOZ_ARTIFACT_REVISION='$rev'; $$env:CHERE_INVOKING='1'; & '$esc_bash' -lc './mach build'; exit $$LASTEXITCODE"
-                run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
+                let sh_cmd = "export PATH=\"/c/mozilla-build/msys2/usr/bin:/c/mozilla-build/bin:$$PATH\" MOZ_ARTIFACT_REVISION='${tc.firefox_commit}'; ./mach build"
+                run_inherit(mb_bash, ["-c", sh_cmd], vendor)?
             } else {
+                let rev = cli.config.ps_escape_single(tc.firefox_commit)
                 let ps_cmd = "$$env:MOZ_ARTIFACT_REVISION='$rev'; python mach build; exit $$LASTEXITCODE"
-                run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
+                run_inherit("pwsh", ["-NoProfile", "-Command", ps_cmd], vendor)?
             }
         } else {
             run_inherit("env", ["MOZ_ARTIFACT_REVISION=${tc.firefox_commit}", "./mach", "build"], vendor)?
@@ -512,9 +519,8 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
             let mb_bash = path_join(mozbuild, "msys2\\usr\\bin\\bash.exe")
             let has_mb = std.sys.Fs.exists(mb_bash) catch { _ => false }
             if has_mb {
-                let esc_bash = cli.config.ps_escape_single(mb_bash)
-                let ps_cmd = "$$env:CHERE_INVOKING='1'; & '$esc_bash' -lc './mach build'; exit $$LASTEXITCODE"
-                run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
+                let sh_cmd = "export PATH=\"/c/mozilla-build/msys2/usr/bin:/c/mozilla-build/bin:$$PATH\"; ./mach build"
+                run_inherit(mb_bash, ["-c", sh_cmd], vendor)?
             } else {
                 run_inherit("python", ["mach", "build"], vendor)?
             }
@@ -534,9 +540,8 @@ priv fn sha256_file(root: str, file_path: str, os: cli.config.HostOs) -> str nee
         cli.config.HostOs.MacOs => run_capture("shasum", ["-a", "256", file_path.clone()], root)?.split(" ")[0].trim().clone()
         cli.config.HostOs.Linux => run_capture("sha256sum", [file_path.clone()], root)?.split(" ")[0].trim().clone()
         cli.config.HostOs.Windows => {
-            let escaped = cli.config.ps_escape_single(file_path)
-            let ps = "(Get-FileHash -Algorithm SHA256 -LiteralPath '$escaped').Hash.ToLower()"
-            run_capture("powershell", ["-NoProfile", "-Command", ps], root)?.trim().clone()
+            let py = "import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],'rb'); [h.update(b) for b in iter(lambda: f.read(1048576), b'')]; f.close(); print(h.hexdigest())"
+            run_capture("python", ["-c", py, file_path.clone()], root)?.trim().clone()
         }
     }
 }
@@ -611,16 +616,11 @@ priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys
         }
     } else {
         let staged_dir = path_join(staging_dir, "Bloodhound")
-        let esc_app = cli.config.ps_escape_single(app_path.clone())
-        let esc_staged = cli.config.ps_escape_single(staged_dir.clone())
-        let cp_ps = "Copy-Item -LiteralPath '$esc_app' -Destination '$esc_staged' -Recurse -Force"
-        run_inherit("powershell", ["-NoProfile", "-Command", cp_ps], root)?
+        copy_dir_recursive(app_path.clone(), staged_dir.clone())?
 
         let zip_name = "Bloodhound-$version-$ptag.zip"
         let zip_path = path_join(out_dir, zip_name.clone())
-        let esc_zip = cli.config.ps_escape_single(zip_path.clone())
-        let zip_ps = "Compress-Archive -LiteralPath '$esc_staged' -DestinationPath '$esc_zip' -Force"
-        run_inherit("powershell", ["-NoProfile", "-Command", zip_ps], root)?
+        run_inherit("C:\\Windows\\System32\\tar.exe", ["-a", "-cf", zip_path.clone(), "-C", staging_dir.clone(), "Bloodhound"], root)?
         let zip_sha = sha256_file(root, zip_path, platform.os)?
         sums_content = "$zip_sha  $zip_name\n"
 
