@@ -27,6 +27,7 @@ import {
 } from "../modules/BloodhoundSuspender.sys.mjs";
 import {
   BLOODHOUND_TAB_MIME,
+  SIDEBAR_COLLAPSED_PREF,
   SIDEBAR_COMPACT_PREF,
   activateQuickSwitcherResult,
   collectSidebarSections,
@@ -3454,6 +3455,333 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(folderHeader.hasAttribute("data-drop-target"), false);
 
     row1.dispatchEvent({ type: "dragend" });
+    ctrl.destroy();
+  });
+
+  it("switches workspaces with Accel+1..9 on macOS and Linux/Windows and ignores out-of-range digits", () => {
+    const bridge = {
+      listWorkspaces: () => [
+        { id: 10, name: "Work" },
+        { id: 20, name: "Personal" },
+      ],
+    };
+
+    // macOS (metaKey)
+    const macWin = new FakeElement("window");
+    const macSwitched = [];
+    const macCtrl = createSidebarController({
+      document: createFakeDocument({ "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar") }),
+      window: macWin,
+      isMac: true,
+      bridge,
+      onSwitchWorkspace: (id) => macSwitched.push(id),
+    });
+    macCtrl.init();
+
+    macWin.dispatchEvent({ type: "keydown", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: "Digit1", key: "1" });
+    macWin.dispatchEvent({ type: "keydown", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: "Digit2", key: "2" });
+    macWin.dispatchEvent({ type: "keydown", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: "Digit9", key: "9" });
+    assert.deepEqual(macSwitched, [10, 20]);
+    macCtrl.destroy();
+
+    // Linux/Windows (ctrlKey)
+    const linWin = new FakeElement("window");
+    const linSwitched = [];
+    const linCtrl = createSidebarController({
+      document: createFakeDocument({ "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar") }),
+      window: linWin,
+      isMac: false,
+      bridge,
+      onSwitchWorkspace: (id) => linSwitched.push(id),
+    });
+    linCtrl.init();
+
+    linWin.dispatchEvent({ type: "keydown", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, code: "Digit2", key: "2" });
+    linWin.dispatchEvent({ type: "keydown", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, code: "Digit1", key: "1" });
+    linWin.dispatchEvent({ type: "keydown", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, code: "Digit9", key: "9" });
+    assert.deepEqual(linSwitched, [20, 10]);
+    linCtrl.destroy();
+  });
+
+  it("cycles workspaces with wrap-around via Accel+Alt+ArrowLeft and ArrowRight", () => {
+    const wsBar = new FakeElement("div", "bloodhound-workspace-switcher");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar"),
+      "bloodhound-workspace-switcher": wsBar,
+    });
+    const win = new FakeElement("window");
+    const switched = [];
+    const bridge = {
+      listWorkspaces: () => [
+        { id: 1, name: "One" },
+        { id: 2, name: "Two" },
+        { id: 3, name: "Three" },
+      ],
+    };
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      isMac: true,
+      bridge,
+      onSwitchWorkspace: (id) => switched.push(id),
+    });
+    ctrl.init();
+    ctrl.renderWorkspaces(1);
+
+    // ArrowRight wraps 1 -> 2 -> 3 -> 1
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    // ArrowLeft wraps 1 -> 3
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowLeft", key: "ArrowLeft" });
+    assert.deepEqual(switched, [2, 3, 1, 3]);
+    ctrl.destroy();
+
+    // Explicit onCycleWorkspace callback receives +1 / -1
+    const deltas = [];
+    const win2 = new FakeElement("window");
+    const ctrl2 = createSidebarController({
+      document: doc,
+      window: win2,
+      isMac: false,
+      onCycleWorkspace: (delta) => deltas.push(delta),
+    });
+    ctrl2.init();
+    win2.dispatchEvent({ type: "keydown", ctrlKey: true, altKey: true, metaKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    win2.dispatchEvent({ type: "keydown", ctrlKey: true, altKey: true, metaKey: false, shiftKey: false, code: "ArrowLeft", key: "ArrowLeft" });
+    assert.deepEqual(deltas, [1, -1]);
+    ctrl2.destroy();
+  });
+
+  it("Accel+Shift+C triggers onCopyActiveUrl and shows a 1400ms Copied URL toast", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const wsBar = new FakeElement("div", "bloodhound-workspace-switcher");
+    sidebar.appendChild(wsBar);
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-workspace-switcher": wsBar,
+    });
+    const win = new FakeElement("window");
+    let copyCalls = 0;
+    const timers = new Map();
+    let nextTimerId = 1;
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      isMac: true,
+      onCopyActiveUrl: () => {
+        copyCalls += 1;
+        return true;
+      },
+      setTimeoutFn: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeoutFn: (id) => timers.delete(id),
+    });
+    ctrl.init();
+
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      shiftKey: true,
+      altKey: false,
+      ctrlKey: false,
+      code: "KeyC",
+      key: "C",
+    });
+
+    assert.equal(copyCalls, 1);
+    const toast = sidebar.querySelectorAll("#bloodhound-toast")[0] ?? doc.getElementById("bloodhound-toast");
+    assert.ok(toast, "expected #bloodhound-toast to be created inside sidebar");
+    assert.equal(toast.textContent, "Copied URL");
+    assert.equal(toast.hidden, false);
+    assert.equal(timers.size, 1);
+    const [{ fn, ms }] = [...timers.values()];
+    assert.equal(ms, 1400);
+
+    // Firing the 1400ms timer hides the toast
+    fn();
+    assert.equal(toast.hidden, true);
+    ctrl.destroy();
+  });
+
+  it("Accel+Alt+P triggers onTogglePinActiveTab on macOS and Linux/Windows", () => {
+    const doc = createFakeDocument({ "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar") });
+    let toggles = 0;
+
+    const macWin = new FakeElement("window");
+    const macCtrl = createSidebarController({
+      document: doc,
+      window: macWin,
+      isMac: true,
+      onTogglePinActiveTab: () => {
+        toggles += 1;
+      },
+    });
+    macCtrl.init();
+    macWin.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyP",
+      key: "π",
+    });
+    assert.equal(toggles, 1);
+    macCtrl.destroy();
+
+    const linWin = new FakeElement("window");
+    const linCtrl = createSidebarController({
+      document: doc,
+      window: linWin,
+      isMac: false,
+      onTogglePinActiveTab: () => {
+        toggles += 1;
+      },
+    });
+    linCtrl.init();
+    linWin.dispatchEvent({
+      type: "keydown",
+      ctrlKey: true,
+      altKey: true,
+      metaKey: false,
+      shiftKey: false,
+      code: "KeyP",
+      key: "p",
+    });
+    assert.equal(toggles, 2);
+    linCtrl.destroy();
+  });
+
+  it("persists collapsed rail mode across restarts and restores collapsed when exiting compact", () => {
+    assert.equal(SIDEBAR_COLLAPSED_PREF, "bloodhound.sidebar.collapsedMode");
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const compactBtn = new FakeElement("button", "bloodhound-compact-toggle");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-compact-toggle": compactBtn,
+    });
+    const win = new FakeElement("window");
+    const prefs = new Map([
+      [SIDEBAR_COMPACT_PREF, false],
+      [SIDEBAR_COLLAPSED_PREF, false],
+    ]);
+
+    const makeCtrl = () =>
+      createSidebarController({
+        document: doc,
+        window: win,
+        isMac: true,
+        getBoolPref: (name, fallback) => (prefs.has(name) ? prefs.get(name) : fallback),
+        setBoolPref: (name, value) => prefs.set(name, Boolean(value)),
+      });
+
+    // Startup: expanded when both prefs are false
+    const c1 = makeCtrl();
+    c1.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+
+    // Accel+Alt+B toggles expanded -> collapsed and persists collapsedMode = true
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyB",
+      key: "∫",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), true);
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), false);
+
+    // Entering compact (Accel+Alt+S) from collapsed preserves collapsedMode = true
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyS",
+      key: "ß",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), true);
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), true);
+
+    // Exiting compact (Accel+Alt+S) restores collapsed
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyS",
+      key: "ß",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), false);
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), true);
+    c1.destroy();
+
+    // Startup restores collapsed when compactMode is false and collapsedMode is true
+    const c2 = makeCtrl();
+    c2.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+
+    // Accel+Alt+B toggles collapsed -> expanded
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyB",
+      key: "∫",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), false);
+    c2.destroy();
+
+    // Startup prefers compact over collapsed when both prefs are true
+    prefs.set(SIDEBAR_COMPACT_PREF, true);
+    prefs.set(SIDEBAR_COLLAPSED_PREF, true);
+    const c3 = makeCtrl();
+    c3.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    // Clicking compact toggle exits compact into collapsed
+    compactBtn.dispatchEvent({ type: "click" });
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    c3.destroy();
+  });
+
+  it("all new keyboard shortcuts execute safely without throwing when bridge is null", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const doc = createFakeDocument({ "bloodhound-sidebar": sidebar });
+    const win = new FakeElement("window");
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      isMac: true,
+      bridge: null,
+    });
+    ctrl.init();
+
+    assert.doesNotThrow(() => {
+      win.dispatchEvent({ type: "keydown", metaKey: true, code: "Digit1", key: "1" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, code: "Digit9", key: "9" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "ArrowLeft", key: "ArrowLeft" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "ArrowRight", key: "ArrowRight" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, shiftKey: true, code: "KeyC", key: "C" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "KeyP", key: "π" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "KeyB", key: "∫" });
+    });
     ctrl.destroy();
   });
 });

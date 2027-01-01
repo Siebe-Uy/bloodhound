@@ -2,6 +2,7 @@
 // Essentials grid, workspace switcher, and Cmd+K instant Blood fuzzy quick-switcher.
 
 export const SIDEBAR_COMPACT_PREF = "bloodhound.sidebar.compactMode";
+export const SIDEBAR_COLLAPSED_PREF = "bloodhound.sidebar.collapsedMode";
 export const BLOODHOUND_TAB_MIME = "application/x-bloodhound-tab-key";
 
 export function isMacOSPlatform(deps = {}) {
@@ -195,7 +196,10 @@ export function createSidebarController(deps = {}) {
   const onCheckUpdates = deps.onCheckUpdates ?? null;
   const getSearchUrl = deps.getSearchUrl ?? null;
   const onSwitchWorkspace = deps.onSwitchWorkspace ?? (() => {});
+  const onCycleWorkspace = deps.onCycleWorkspace ?? null;
   const onCreateWorkspace = deps.onCreateWorkspace ?? null;
+  const onCopyActiveUrl = deps.onCopyActiveUrl ?? null;
+  const onTogglePinActiveTab = deps.onTogglePinActiveTab ?? null;
   const onSplitActive = deps.onSplitActive ?? null;
   const onOpenEssential = deps.onOpenEssential ?? (() => {});
   const onReorderTab = deps.onReorderTab ?? null;
@@ -211,8 +215,12 @@ export function createSidebarController(deps = {}) {
     deps.clearTimeoutFn ?? ((id) => globalThis.clearTimeout?.(id));
 
   let mode = "expanded";
+  let preferredNonCompactMode = "expanded";
   let revealed = false;
   let hideTimer = null;
+  let toastTimer = null;
+  let toastEl = null;
+  let lastActiveWorkspaceId = null;
   const openPopups = new Set();
   let quickOpen = false;
   let quickMode = "switch";
@@ -503,6 +511,61 @@ export function createSidebarController(deps = {}) {
     }
   }
 
+  function cancelPendingToast() {
+    if (toastTimer !== null) {
+      clearTimeoutFn(toastTimer);
+      toastTimer = null;
+    }
+  }
+
+  function ensureToastElement() {
+    const existing = el("bloodhound-toast") ?? toastEl;
+    if (existing) {
+      toastEl = existing;
+      return existing;
+    }
+    const sidebar = el("bloodhound-sidebar");
+    const doc = getDoc();
+    if (!sidebar || !doc?.createElement) {
+      return null;
+    }
+    const toast = doc.createElement("div");
+    toast.id = "bloodhound-toast";
+    toast.setAttribute?.("id", "bloodhound-toast");
+    toast.setAttribute?.("role", "status");
+    toast.setAttribute?.("aria-live", "polite");
+    toast.hidden = true;
+    toast.setAttribute?.("hidden", "");
+    const ws = el("bloodhound-workspace-switcher");
+    if (ws && typeof sidebar.insertBefore === "function") {
+      sidebar.insertBefore(toast, ws);
+    } else {
+      sidebar.appendChild?.(toast);
+    }
+    toastEl = toast;
+    return toast;
+  }
+
+  function safeListWorkspaces() {
+    if (typeof bridge?.listWorkspaces !== "function") {
+      return [];
+    }
+    try {
+      const list = bridge.listWorkspaces();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function exitCompactMode() {
+    const restoreCollapsed = getBoolPref(
+      SIDEBAR_COLLAPSED_PREF,
+      preferredNonCompactMode === "collapsed"
+    );
+    controller.setMode(restoreCollapsed ? "collapsed" : "expanded");
+  }
+
   function scheduleCompactHide() {
     if (mode !== "compact" || openPopups.size > 0 || !revealed) {
       return;
@@ -660,13 +723,38 @@ export function createSidebarController(deps = {}) {
       }
       cancelPendingHide();
       mode = nextMode;
-      if (mode !== "compact") {
+      if (mode === "compact") {
+        setBoolPref(SIDEBAR_COMPACT_PREF, true);
+      } else {
         revealed = true;
-      }
-      if (mode === "compact" || mode === "expanded") {
-        setBoolPref(SIDEBAR_COMPACT_PREF, mode === "compact");
+        preferredNonCompactMode = mode;
+        setBoolPref(SIDEBAR_COMPACT_PREF, false);
+        setBoolPref(SIDEBAR_COLLAPSED_PREF, mode === "collapsed");
       }
       syncAttributes();
+    },
+
+    showToast(message, durationMs = 1400) {
+      const text = String(message ?? "").trim();
+      if (!text) {
+        return;
+      }
+      const toast = ensureToastElement();
+      if (!toast) {
+        return;
+      }
+      cancelPendingToast();
+      toast.textContent = text;
+      toast.hidden = false;
+      toast.removeAttribute?.("hidden");
+      toast.setAttribute?.("data-visible", "true");
+      const delay = Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 1400;
+      toastTimer = setTimeoutFn(() => {
+        toastTimer = null;
+        toast.hidden = true;
+        toast.setAttribute?.("hidden", "");
+        toast.setAttribute?.("data-visible", "false");
+      }, delay);
     },
 
     setRevealed(nextRevealed) {
@@ -1165,6 +1253,7 @@ export function createSidebarController(deps = {}) {
     ) {
       const bar = el("bloodhound-workspace-switcher");
       const doc = getDoc();
+      lastActiveWorkspaceId = activeWorkspaceId ?? null;
       if (!bar || !doc?.createElement) {
         return;
       }
@@ -1207,7 +1296,10 @@ export function createSidebarController(deps = {}) {
 
     init() {
       controller.destroy();
-      mode = getBoolPref(SIDEBAR_COMPACT_PREF, false) ? "compact" : "expanded";
+      const isCompact = getBoolPref(SIDEBAR_COMPACT_PREF, false);
+      const isCollapsed = getBoolPref(SIDEBAR_COLLAPSED_PREF, false);
+      preferredNonCompactMode = isCollapsed ? "collapsed" : "expanded";
+      mode = isCompact ? "compact" : preferredNonCompactMode;
       revealed = mode !== "compact";
       syncAttributes();
 
@@ -1294,7 +1386,7 @@ export function createSidebarController(deps = {}) {
 
       listen(el("bloodhound-compact-toggle"), "click", () => {
         if (mode === "compact") {
-          controller.setMode("expanded");
+          exitCompactMode();
         } else {
           controller.setMode("compact");
           controller.setRevealed(false);
@@ -1342,10 +1434,11 @@ export function createSidebarController(deps = {}) {
         "keydown",
         (evt) => {
           const key = String(evt.key ?? "").toLowerCase();
+          const code = String(evt.code ?? "");
           const hasAccel = isMac
             ? Boolean(evt.metaKey && !evt.ctrlKey)
             : Boolean(evt.ctrlKey && !evt.metaKey);
-          const isKeyT = evt.code === "KeyT" || key === "t";
+          const isKeyT = code === "KeyT" || key === "t";
           if (hasAccel && !evt.shiftKey && !evt.altKey && isKeyT) {
             evt.preventDefault?.();
             evt.stopImmediatePropagation?.();
@@ -1365,14 +1458,78 @@ export function createSidebarController(deps = {}) {
             }
             return;
           }
-          const isKeyS = evt.code === "KeyS" || key === "s";
+          const isKeyS = code === "KeyS" || key === "s";
           if (hasAccel && evt.altKey && !evt.shiftKey && isKeyS) {
             evt.preventDefault?.();
             if (mode === "compact") {
-              controller.setMode("expanded");
+              exitCompactMode();
             } else {
               controller.setMode("compact");
               controller.setRevealed(false);
+            }
+            return;
+          }
+          const isKeyB = code === "KeyB" || key === "b";
+          if (hasAccel && evt.altKey && !evt.shiftKey && isKeyB) {
+            evt.preventDefault?.();
+            controller.setMode(mode === "collapsed" ? "expanded" : "collapsed");
+            return;
+          }
+          const isKeyP = code === "KeyP" || key === "p";
+          if (hasAccel && evt.altKey && !evt.shiftKey && isKeyP) {
+            evt.preventDefault?.();
+            onTogglePinActiveTab?.();
+            return;
+          }
+          const isKeyC = code === "KeyC" || key === "c";
+          if (hasAccel && evt.shiftKey && !evt.altKey && isKeyC) {
+            evt.preventDefault?.();
+            if (typeof onCopyActiveUrl === "function") {
+              const copied = onCopyActiveUrl();
+              if (copied !== false) {
+                controller.showToast("Copied URL", 1400);
+              }
+            }
+            return;
+          }
+          if (hasAccel && evt.altKey && !evt.shiftKey) {
+            const isLeft = code === "ArrowLeft" || evt.key === "ArrowLeft";
+            const isRight = code === "ArrowRight" || evt.key === "ArrowRight";
+            if (isLeft || isRight) {
+              evt.preventDefault?.();
+              const delta = isRight ? 1 : -1;
+              if (typeof onCycleWorkspace === "function") {
+                onCycleWorkspace(delta);
+              } else {
+                const list = safeListWorkspaces();
+                if (list.length >= 2) {
+                  const idx = list.findIndex((ws) => ws.id === lastActiveWorkspaceId);
+                  const currentIdx = idx >= 0 ? idx : 0;
+                  const next = list[(currentIdx + delta + list.length) % list.length];
+                  if (next && next.id !== undefined) {
+                    lastActiveWorkspaceId = next.id;
+                    onSwitchWorkspace(next.id);
+                  }
+                }
+              }
+              return;
+            }
+          }
+          if (hasAccel && !evt.altKey && !evt.shiftKey) {
+            let digit = 0;
+            if (/^Digit[1-9]$/.test(code)) {
+              digit = Number(code.slice(5));
+            } else if (/^[1-9]$/.test(key)) {
+              digit = Number(key);
+            }
+            if (digit >= 1 && digit <= 9) {
+              const list = safeListWorkspaces();
+              const target = list[digit - 1];
+              if (target && target.id !== undefined) {
+                evt.preventDefault?.();
+                lastActiveWorkspaceId = target.id;
+                onSwitchWorkspace(target.id);
+              }
             }
           }
         },
@@ -1409,6 +1566,8 @@ export function createSidebarController(deps = {}) {
 
     destroy() {
       cancelPendingHide();
+      cancelPendingToast();
+      toastEl = null;
       clearAllDragState();
       openPopups.clear();
       for (const fn of cleanupFns) {
@@ -2221,6 +2380,41 @@ export function createSidebarDragHandlers({
   };
 }
 
+function copyTextToClipboard(text) {
+  const value = String(text ?? "");
+  if (!value) {
+    return false;
+  }
+  const fallbackCopy = () => {
+    try {
+      const helper = globalThis.Cc?.["@mozilla.org/widget/clipboardhelper;1"]?.getService(
+        globalThis.Ci?.nsIClipboardHelper
+      );
+      if (helper?.copyString) {
+        helper.copyString(value);
+        return true;
+      }
+    } catch {
+      // Ignore clipboard fallback errors.
+    }
+    return false;
+  };
+  try {
+    if (typeof globalThis.navigator?.clipboard?.writeText === "function") {
+      const result = globalThis.navigator.clipboard.writeText(value);
+      if (result && typeof result.catch === "function") {
+        result.catch(() => {
+          fallbackCopy();
+        });
+      }
+      return true;
+    }
+  } catch {
+    // Fall through to nsIClipboardHelper.
+  }
+  return fallbackCopy();
+}
+
 function bootstrapInFirefox() {
   if (
     typeof globalThis.ChromeUtils?.importESModule !== "function" ||
@@ -2535,6 +2729,52 @@ function bootstrapInFirefox() {
         onSwitchWorkspace: (id) => {
           workspaces.switchWorkspace(windowId, id, globalThis.gBrowser);
           renderSidebarSections(id);
+        },
+        onCycleWorkspace: (delta) => {
+          const list = BloodhoundBridge.isReady
+            ? BloodhoundBridge.listWorkspaces?.() ?? []
+            : [];
+          if (list.length < 2) {
+            return;
+          }
+          const currentId = workspaces.getActiveWorkspaceId(windowId);
+          const currentIdx = list.findIndex((ws) => ws.id === currentId);
+          const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+          const next = list[(baseIdx + delta + list.length) % list.length];
+          if (next && next.id !== currentId) {
+            workspaces.switchWorkspace(windowId, next.id, globalThis.gBrowser);
+            renderSidebarSections(next.id);
+          }
+        },
+        onCopyActiveUrl: () => {
+          const activeTab = globalThis.gBrowser?.selectedTab ?? null;
+          const url = String(activeTab?.linkedBrowser?.currentURI?.spec ?? "").trim();
+          if (!url) {
+            return false;
+          }
+          return copyTextToClipboard(url);
+        },
+        onTogglePinActiveTab: () => {
+          const activeTab = globalThis.gBrowser?.selectedTab ?? null;
+          if (!activeTab || activeTab.closing) {
+            return;
+          }
+          if (activeTab.pinned) {
+            globalThis.gBrowser.unpinTab?.(activeTab);
+          } else {
+            const activeKey = workspaces.getTabKey(activeTab);
+            if (activeKey && BloodhoundBridge.isReady) {
+              BloodhoundBridge.setTabFolder?.(activeKey, 0);
+            }
+            globalThis.gBrowser.pinTab?.(activeTab);
+          }
+          workspaces.syncTab(activeTab, windowId, {
+            nowMs: activeTab.selected ? Date.now() : 0,
+          });
+          if (BloodhoundBridge.isReady) {
+            BloodhoundBridge.saveState?.();
+          }
+          renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
         },
         onCreateWorkspace: () => {
           const rawName = globalThis.window?.prompt?.("New workspace name:", "");

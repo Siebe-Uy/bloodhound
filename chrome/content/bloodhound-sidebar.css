@@ -1284,8 +1284,40 @@
   box-sizing: border-box;
 }
 
+/* ==========================================================================
+ * Non-Intrusive Sidebar Toast Pill (Level 3 Elevated Surface)
+ * ========================================================================== */
+
+#bloodhound-toast {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 10px;
+  border: 1px solid var(--bh-border-strong);
+  border-radius: var(--bh-radius-sm);
+  background: var(--bh-bg-elevated);
+  color: var(--bh-text-primary);
+  font-family: var(--bh-font-mono);
+  font-size: 12px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 1;
+  transition: opacity var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+#bloodhound-toast[hidden] {
+  display: none !important;
+}
+
+#bloodhound-toast[data-visible="false"] {
+  opacity: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   #bloodhound-sidebar[data-mode="compact"],
+  #bloodhound-toast,
   .bloodhound-icon-button,
   .bloodhound-workspace-add,
   .bloodhound-essential-item,
