@@ -17,6 +17,10 @@ All Bloodhound preferences can be tuned live in `about:config` or changed in `co
 | `bloodhound.suspender.warnIdleMs` | `300000` (5 min) | Idle duration cutoff when macOS reports `WARN` memory pressure or RSS exceeds the 2 GiB soft limit. |
 | `bloodhound.suspender.criticalIdleMs` | `60000` (1 min) | Idle duration cutoff under `CRITICAL` macOS memory pressure. |
 | `bloodhound.suspender.pollIntervalMs` | `30000` (30 s) | How often `BloodhoundSuspender.sys.mjs` polls `libbloodhound.dylib` for discard candidates. |
+| `bloodhound.app.version` | Stamped from `toolchain.toml` | Current Bloodhound release version (separate from Firefox's Gecko version so WebExtensions compatibility is preserved). |
+| `bloodhound.updater.enabled` | `true` | Enable periodic GitHub Releases update checks via `BloodhoundUpdater.sys.mjs` (never downloads without clicking the update pill). |
+| `bloodhound.updater.repo` | `"Siebe-Uy/bloodhound"` | GitHub `owner/repo` queried for `releases/latest`. |
+| `bloodhound.updater.checkIntervalMs` | `43200000` (12 h) | Minimum interval between automatic update checks (cached via ETag `If-None-Match`). |
 | `browser.startup.homepage` | `chrome://bloodhound/content/bloodhound-newtab.html` | Bloodhound's Obsidian Precision start page (zero pinned sites, zero Nightly branding). |
 
 ---

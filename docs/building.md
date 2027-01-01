@@ -42,6 +42,7 @@ blood build cli -o build/bloodhound
 | `./build/bloodhound build core` | Compiles `build/libbloodhound.dylib` and generates `build/bloodhound.h`. |
 | `./build/bloodhound build dev` | Builds `core`, syncs `chrome/` into `vendor/firefox/browser/components/bloodhound/`, applies patches, writes artifact `mozconfig`, runs `./mach build` with `MOZ_ARTIFACT_REVISION`, installs and ad-hoc signs `libbloodhound.dylib`, and installs `policies.json` + `bloodhound-prefs.js`. |
 | `./build/bloodhound build release` | Same pipeline using `config/mozconfig.release.tmpl` (full stripped, LTO-optimized `arm64` `Bloodhound.app`, ad-hoc deep-signed). |
+| `./build/bloodhound package` | Packages the built `Bloodhound.app` into `build/dist/Bloodhound-<version>-macos-arm64.dmg`, `Bloodhound-<version>-macos-arm64.tar.gz`, and `SHA256SUMS.txt`. |
 | `./build/bloodhound run` | Launches the built `.app` bundle with an isolated profile under `profiles/dev`. |
 | `./build/bloodhound clean` | Removes `build/` and `vendor/firefox/objdir-*` build artifacts (preserves `vendor/firefox` source checkout). |
 
@@ -78,6 +79,15 @@ node --test chrome/tests/bridge_and_ui.test.mjs
    ./build/bloodhound patch status
    ```
 4. To upgrade Firefox later, update `firefox_commit` and `firefox_tarball_sha256` in `toolchain.toml`, re-fetch into a fresh `vendor/firefox`, and run `./build/bloodhound patch apply` to rebase the 4 small JS/CSS/XUL patches.
+
+### Cutting a GitHub Release
+1. Bump `bloodhound_version` in `toolchain.toml` (e.g. `"0.2.0"`).
+2. Commit the change, tag it with the matching `v` prefix, and push:
+   ```bash
+   git tag v0.2.0
+   git push origin main v0.2.0
+   ```
+3. `.github/workflows/release.yml` validates that the tag matches `toolchain.toml`, runs all Blood/Node/swap tests, builds `Bloodhound.app` on `macos-14`, packages `.dmg` + `.tar.gz` + `SHA256SUMS.txt`, and publishes the GitHub Release. Existing Bloodhound installations will detect the new release and offer a one-click in-app update.
 
 ---
 
