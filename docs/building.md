@@ -42,7 +42,7 @@ blood build cli -o build/bloodhound
 | `./build/bloodhound build core` | Compiles `build/libbloodhound.dylib` and generates `build/bloodhound.h`. |
 | `./build/bloodhound build dev` | Builds `core`, syncs `chrome/` into `vendor/firefox/browser/components/bloodhound/`, applies patches, writes artifact `mozconfig`, runs `./mach build` with `MOZ_ARTIFACT_REVISION`, installs and ad-hoc signs `libbloodhound.dylib`, and installs `policies.json` + `bloodhound-prefs.js`. |
 | `./build/bloodhound build release` | Same pipeline using `config/mozconfig.release.tmpl` (full stripped, LTO-optimized `arm64` `Bloodhound.app`, ad-hoc deep-signed). |
-| `./build/bloodhound package` | Packages the built `Bloodhound.app` into `build/dist/Bloodhound-<version>-macos-arm64.dmg`, `Bloodhound-<version>-macos-arm64.tar.gz`, and `SHA256SUMS.txt`. |
+| `./build/bloodhound package` | Packages the built app for the host OS/arch (`package dev` or `package release` optional) into `build/dist/` (`.dmg`/`.tar.gz` on macOS, `.tar.gz`/`.AppImage`/`.deb` on Linux, `.zip`/`-setup.exe` on Windows) plus `SHA256SUMS.txt`. |
 | `./build/bloodhound run` | Launches the built `.app` bundle with an isolated profile under `profiles/dev`. |
 | `./build/bloodhound clean` | Removes `build/` and `vendor/firefox/objdir-*` build artifacts (preserves `vendor/firefox` source checkout). |
 

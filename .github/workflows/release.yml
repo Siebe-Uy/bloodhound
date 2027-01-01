@@ -1,4 +1,4 @@
-name: Release Bloodhound (macOS arm64)
+name: Release Bloodhound (macOS, Linux & Windows)
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       build_mode:
-        description: "Firefox build mode (artifact fits free macos-14 runners; release requires larger runner)"
+        description: "Firefox build mode (artifact fits free GitHub runners; release requires larger runners)"
         required: false
         default: "artifact"
         type: choice
@@ -23,10 +23,15 @@ permissions:
   contents: write
 
 jobs:
-  release-macos-arm64:
-    name: Build & Publish macOS arm64
-    runs-on: macos-14
-    timeout-minutes: 90
+  validate:
+    name: Validate release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      blood_version: ${{ steps.meta.outputs.blood_version }}
+      firefox_commit: ${{ steps.meta.outputs.firefox_commit }}
+      build_mode: ${{ steps.meta.outputs.build_mode }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -69,6 +74,45 @@ jobs:
           echo "firefox_commit=$FIREFOX_COMMIT" >> "$GITHUB_OUTPUT"
           echo "build_mode=$BUILD_MODE" >> "$GITHUB_OUTPUT"
 
+  build:
+    name: Build ${{ matrix.id }}
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: macos-arm64
+            runner: macos-14
+            os: macos
+            arch: arm64
+            experimental: false
+          - id: linux-x86_64
+            runner: ubuntu-24.04
+            os: linux
+            arch: x86_64
+            experimental: false
+          - id: linux-arm64
+            runner: ubuntu-24.04-arm
+            os: linux
+            arch: arm64
+            experimental: false
+          - id: windows-x86_64
+            runner: windows-latest
+            os: windows
+            arch: x86_64
+            experimental: false
+          - id: windows-arm64
+            runner: windows-11-arm
+            os: windows
+            arch: arm64
+            experimental: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -79,10 +123,35 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install pinned Blood compiler
+      - name: Install Linux packaging tools
+        if: matrix.os == 'linux'
         shell: bash
         env:
-          BLOOD_VERSION: ${{ steps.meta.outputs.blood_version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev curl libfuse2t64 || sudo apt-get install -y -qq dpkg-dev curl libfuse2
+          AI_ARCH="$TARGET_ARCH"
+          if [ "$AI_ARCH" = "arm64" ]; then
+            AI_ARCH="aarch64"
+          fi
+          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${AI_ARCH}.AppImage"
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+
+      - name: Install Windows packaging tools (NSIS)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          choco install -y nsis --no-progress
+          echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install pinned Blood compiler (POSIX)
+        if: matrix.os != 'windows'
+        shell: bash
+        env:
+          BLOOD_VERSION: ${{ needs.validate.outputs.blood_version }}
         run: |
           set -euo pipefail
           curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="v${BLOOD_VERSION}" sh
@@ -94,7 +163,25 @@ jobs:
             *) echo "error: expected Blood $BLOOD_VERSION, got: $ACTUAL" >&2; exit 1 ;;
           esac
 
-      - name: Build CLI and run unit tests
+      - name: Install pinned Blood compiler (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          BLOOD_VERSION: ${{ needs.validate.outputs.blood_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:BLOOD_VERSION = "v$env:BLOOD_VERSION"
+          irm https://blood-lang.org/install.ps1 | iex
+          $bloodBin = Join-Path $env:USERPROFILE ".blood\bin"
+          echo $bloodBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $actual = & (Join-Path $bloodBin "blood.exe") --version
+          Write-Host $actual
+          if ($actual -notlike "*$($env:BLOOD_VERSION.TrimStart('v'))*") {
+            throw "Expected Blood $env:BLOOD_VERSION, got: $actual"
+          }
+
+      - name: Build CLI and run unit tests (POSIX)
+        if: matrix.os != 'windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -103,15 +190,29 @@ jobs:
           blood check
           node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
           sh scripts/test-apply-update.sh
+          sh scripts/test-apply-update-linux.sh
+
+      - name: Build CLI and run unit tests (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood build cli -o build\bloodhound.exe
+          blood test
+          blood check
+          node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
 
       - name: Cache clean vendor/firefox source checkout
         uses: actions/cache@v4
         with:
           path: vendor/firefox
-          key: bloodhound-firefox-src-${{ steps.meta.outputs.firefox_commit }}
+          key: bloodhound-firefox-src-${{ matrix.os }}-${{ needs.validate.outputs.firefox_commit }}
 
-      - name: Fetch and reset pinned Firefox tree
+      - name: Fetch, build, and package (POSIX)
+        if: matrix.os != 'windows'
         shell: bash
+        env:
+          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
         run: |
           set -euo pipefail
           if [ -d vendor/firefox/.git ]; then
@@ -119,13 +220,6 @@ jobs:
             git -C vendor/firefox clean -fdx
           fi
           ./build/bloodhound fetch
-
-      - name: Build and package Bloodhound.app
-        shell: bash
-        env:
-          BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
-        run: |
-          set -euo pipefail
           if [ "$BUILD_MODE" = "release" ]; then
             ./build/bloodhound build release
             ./build/bloodhound package release
@@ -133,8 +227,30 @@ jobs:
             ./build/bloodhound build dev
             ./build/bloodhound package dev
           fi
-          (cd build/dist && shasum -a 256 -c SHA256SUMS.txt)
+          rm -f build/dist/SHA256SUMS.txt
           ls -lh build/dist
+
+      - name: Fetch, build, and package (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "vendor\firefox\.git") {
+            git -C vendor/firefox reset --hard bloodhound-base
+            git -C vendor/firefox clean -fdx
+          }
+          .\build\bloodhound.exe fetch
+          if ($env:BUILD_MODE -eq "release") {
+            .\build\bloodhound.exe build release
+            .\build\bloodhound.exe package release
+          } else {
+            .\build\bloodhound.exe build dev
+            .\build\bloodhound.exe package dev
+          }
+          Remove-Item -LiteralPath "build\dist\SHA256SUMS.txt" -ErrorAction SilentlyContinue
+          Get-ChildItem build\dist
 
       - name: Clean build objdirs before cache save
         if: always()
@@ -146,22 +262,52 @@ jobs:
             git -C vendor/firefox clean -fdx
           fi
 
-      - name: Publish GitHub Release
+      - name: Upload target release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.id }}
+          path: build/dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish unified GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all target artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release-dist
+          merge-multiple: true
+
+      - name: Merge unified SHA256SUMS.txt and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-dist
+          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          sha256sum -c SHA256SUMS.txt
+          ls -lh
+
+      - name: Create or update GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          VER: ${{ steps.meta.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
-          TAR="build/dist/Bloodhound-${VER}-macos-arm64.tar.gz"
-          DMG="build/dist/Bloodhound-${VER}-macos-arm64.dmg"
-          SUMS="build/dist/SHA256SUMS.txt"
-
+          shopt -s nullglob
+          FILES=(release-dist/*)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "error: no release files found to publish" >&2
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG" "$TAR" "$SUMS" --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" "$DMG" "$TAR" "$SUMS" \
+            gh release create "$TAG" "${FILES[@]}" \
               --title "Bloodhound ${TAG}" \
               --generate-notes
           fi

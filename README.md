@@ -28,7 +28,7 @@ Bloodhound combines **100% native Firefox WebExtensions compatibility** with a *
 3. **Fast startup:** Atomic versioned binary snapshots (`bloodhound-state.bin` with CRC32 verification) and a stripped Firefox chrome layer eliminate startup bloat.
 4. **Zero Firefox bloat:** Telemetry, crash reporting, Pocket, Firefox Studies, sponsored tiles/stories, Generative AI widgets, auto-updater, and EME/Widevine DRM are stripped via `mozconfig`, `policies.json`, and default preferences—while stock **Mozilla Firefox Sync** remains available when you choose to sign in.
 
-## Features (v1 — macOS Apple Silicon)
+## Features (macOS, Linux & Windows)
 
 - **Frameless Single-Toolbar Vertical Sidebar:** Stock Firefox top toolbars disappear; macOS window controls, icon-only nav controls, a `JetBrains Mono` URL bar, pinned WebExtension buttons, Essentials, Pinned Tabs, Vertical Tabs, and the Workspace Switcher live cleanly inside a `240px` Obsidian Precision sidebar (with full Crisp Alabaster light-mode parity).
 - **Zen-Style Floating Search (`Cmd+T`) & Instant Fuzzy Switcher (`Cmd+K`):**
@@ -44,10 +44,15 @@ Bloodhound combines **100% native Firefox WebExtensions compatibility** with a *
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Cmd + T` | Open floating search / URL bar (new tab in active workspace container) |
-| `Cmd + K` | Open instant Blood fuzzy quick-switcher (tabs, workspaces, essentials) |
-| `Cmd + Alt + S` | Toggle compact auto-hide sidebar mode |
+| `Cmd + T` / `Ctrl + T` | Open floating search / URL bar (new tab in active workspace container) |
+| `Cmd + K` / `Ctrl + K` | Open instant Blood fuzzy quick-switcher (tabs, workspaces, essentials, manual update check) |
+| `Cmd + Alt + S` / `Ctrl + Alt + S` | Toggle compact auto-hide sidebar mode |
 | `Escape` | Close floating search / quick-switcher |
+
+### Supported Platforms & Release Formats
+- **macOS (`arm64`):** `.dmg` (drag-to-Applications) and `.tar.gz` (in-app self-update)
+- **Linux (`x86_64`, `arm64`):** `.tar.gz` (portable + self-update), `.AppImage` (in-place self-update), and `.deb`
+- **Windows (`x86_64`, `arm64`):** per-user `-setup.exe` NSIS installer and portable `.zip` (in-app self-update)
 
 ## Quick Start
 

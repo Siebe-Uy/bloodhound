@@ -21,6 +21,9 @@ All Bloodhound preferences can be tuned live in `about:config` or changed in `co
 | `bloodhound.updater.enabled` | `true` | Enable periodic GitHub Releases update checks via `BloodhoundUpdater.sys.mjs` (never downloads without clicking the update pill). |
 | `bloodhound.updater.repo` | `"Siebe-Uy/bloodhound"` | GitHub `owner/repo` queried for `releases/latest`. |
 | `bloodhound.updater.checkIntervalMs` | `43200000` (12 h) | Minimum interval between automatic update checks (cached via ETag `If-None-Match`). |
+| `bloodhound.updater.etag` | `""` | Cached GitHub Releases API ETag for conditional requests within a session. |
+| `bloodhound.updater.lastCheckMs` | `"0"` | Epoch millisecond timestamp (stored as string) of the last completed update check. |
+| `bloodhound.updater.skippedVersion` | `""` | Release version dismissed by the user (skipped on background checks; shown again on manual check). |
 | `browser.startup.homepage` | `chrome://bloodhound/content/bloodhound-newtab.html` | Bloodhound's Obsidian Precision start page (zero pinned sites, zero Nightly branding). |
 
 ---
