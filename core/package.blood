@@ -2,6 +2,13 @@ Package {
     name: "core"
     version: "0.1.0"
     ffi: Ffi {
-        symbols: ["bh_abi_version"]
+        symbols: [
+            "bh_abi_version",
+            "bh_macos_mem_pressure_level",
+            "bh_macos_process_rss_bytes",
+        ]
+        common: Link {
+            c_sources: ["csrc/macos_mem.c"]
+        }
     }
 }

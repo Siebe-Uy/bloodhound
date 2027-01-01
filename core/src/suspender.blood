@@ -1,0 +1,597 @@
+namespace core.suspender
+
+pub extern service NativeMemProbe {
+    fn pressure_level() -> u32 = "bh_macos_mem_pressure_level"
+    fn rss_bytes() -> u64 = "bh_macos_process_rss_bytes"
+}
+
+pub service MemProbe {
+    fn pressure_level() -> u32
+    fn rss_bytes() -> u64
+}
+
+pub layer MemProbe.MacOs: MemProbe needs { NativeMemProbe } {
+    fn pressure_level() -> u32 { NativeMemProbe.pressure_level() }
+    fn rss_bytes() -> u64 { NativeMemProbe.rss_bytes() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SuspenderConfig {
+    pub normal_idle_ms: u64 = 1_800_000
+    pub warn_idle_ms: u64 = 300_000
+    pub critical_idle_ms: u64 = 60_000
+    pub rss_soft_limit_bytes: u64 = 2_147_483_648
+}
+
+priv struct Candidate {
+    key: str
+    last_active_ms: u64
+}
+
+pub fn select_discard_candidates(
+    state: core.state.CoreState,
+    cfg: SuspenderConfig,
+    now_ms: u64,
+) -> Vec<str> needs { MemProbe } {
+    let pressure = MemProbe.pressure_level()
+    let rss = MemProbe.rss_bytes()
+    let cutoff = effective_idle_cutoff(cfg, pressure, rss)
+
+    let active_ws_by_window: std.Map<u64, u64> = std.Map.new<u64, u64>()
+    for ww in state.active_workspaces {
+        active_ws_by_window.insert(ww.window_id, ww.workspace_id)
+    }
+
+    let visible_split_keys: std.Set<str> = std.Set.new<str>()
+    for split in state.splits {
+        let active_ws = active_ws_by_window.get_cloned(split.window_id) ?? state.default_workspace_id
+        if split.workspace_id == active_ws {
+            for key in split.tab_keys {
+                let _ = visible_split_keys.insert(key.clone())
+            }
+        }
+    }
+
+    let essential_keys: std.Set<str> = std.Set.new<str>()
+    for essential in state.essentials {
+        let _ = essential_keys.insert(essential.key.clone())
+    }
+
+    let live_tabs_by_window: std.Map<u64, u64> = std.Map.new<u64, u64>()
+    for tab in state.tabs {
+        if !tab.flags.discarded {
+            let prev = live_tabs_by_window.get_cloned(tab.window_id) ?? 0
+            live_tabs_by_window.insert(tab.window_id, prev + 1)
+        }
+    }
+
+    let candidates: Vec<Candidate> = []
+    for tab in state.tabs {
+        if is_protected(tab, visible_split_keys, essential_keys, live_tabs_by_window) {
+            continue
+        }
+        if now_ms <= tab.last_active_ms {
+            continue
+        }
+        let idle_ms = now_ms - tab.last_active_ms
+        if idle_ms < cutoff {
+            continue
+        }
+        candidates.push(Candidate {
+            key: tab.key.clone(),
+            last_active_ms: tab.last_active_ms,
+        })
+    }
+
+    std.slice.sort_by(mut candidates) { a, b =>
+        if a.last_active_ms < b.last_active_ms {
+            std.Ordering.Less
+        } else if a.last_active_ms > b.last_active_ms {
+            std.Ordering.Greater
+        } else {
+            compare_str(a.key, b.key)
+        }
+    }
+
+    let out: Vec<str> = Vec.with_capacity<str>(candidates.len())
+    for candidate in candidates {
+        out.push(candidate.key.clone())
+    }
+    out
+}
+
+priv fn effective_idle_cutoff(cfg: SuspenderConfig, pressure: u32, rss: u64) -> u64 {
+    let rss_over = rss > cfg.rss_soft_limit_bytes
+    if pressure >= 2 {
+        cfg.critical_idle_ms
+    } else if pressure == 1 {
+        if rss_over {
+            min_u64(cfg.warn_idle_ms, cfg.critical_idle_ms)
+        } else {
+            cfg.warn_idle_ms
+        }
+    } else if rss_over {
+        min_u64(cfg.normal_idle_ms, cfg.warn_idle_ms)
+    } else {
+        cfg.normal_idle_ms
+    }
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+priv fn is_protected(
+    tab: core.model.TabEntry,
+    visible_split_keys: std.Set<str>,
+    essential_keys: std.Set<str>,
+    live_tabs_by_window: std.Map<u64, u64>,
+) -> bool {
+    if tab.flags.active
+        || tab.flags.audible
+        || tab.flags.essential
+        || tab.flags.pinned
+        || tab.flags.exempt
+        || tab.flags.discarded
+    {
+        return true
+    }
+    if essential_keys.contains_str(tab.key) || visible_split_keys.contains_str(tab.key) {
+        return true
+    }
+    let live_count = live_tabs_by_window.get_cloned(tab.window_id) ?? 0
+    live_count <= 1
+}
+
+priv fn compare_str(a: str, b: str) -> std.Ordering {
+    if a < b {
+        std.Ordering.Less
+    } else if a > b {
+        std.Ordering.Greater
+    } else {
+        std.Ordering.Equal
+    }
+}
+
+layer MockProbe(pressure: u32, rss: u64): MemProbe {
+    fn pressure_level() -> u32 { pressure }
+    fn rss_bytes() -> u64 { rss }
+}
+
+priv fn make_tab(
+    key: str,
+    window_id: u64,
+    workspace_id: u64,
+    last_active_ms: u64,
+    flags: core.model.TabFlags,
+) -> core.model.TabEntry {
+    core.model.TabEntry {
+        key: key.clone(),
+        window_id,
+        workspace_id,
+        title: key.clone(),
+        url: "https://example.com",
+        last_active_ms,
+        flags,
+    }
+}
+
+test "suspends idle tabs past normal threshold ordered oldest-first" {
+    let now_ms: u64 = 10_000_000
+    let state = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab("idle-35m", 1, 1, now_ms - 2_100_000, core.model.TabFlags {}),
+            make_tab("idle-10m", 1, 1, now_ms - 600_000, core.model.TabFlags {}),
+            make_tab("idle-40m", 1, 1, now_ms - 2_400_000, core.model.TabFlags {}),
+        ],
+        [],
+        [],
+        [core.model.WindowWorkspace { window_id: 1, workspace_id: 1 }],
+        1,
+        2,
+        1,
+        1,
+    )
+    let cfg = SuspenderConfig {}
+    let got = provide { MockProbe(0, 0) } {
+        select_discard_candidates(state, cfg, now_ms)
+    }
+    assert got.len() == 2
+    assert got[0] == "idle-40m"
+    assert got[1] == "idle-35m"
+}
+
+test "tightens idle cutoff under warn and critical pressure" {
+    let now_ms: u64 = 10_000_000
+    let state = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab(
+                "active",
+                1,
+                1,
+                now_ms,
+                core.model.TabFlags { active: true },
+            ),
+            make_tab("idle-90s", 1, 1, now_ms - 90_000, core.model.TabFlags {}),
+        ],
+        [],
+        [],
+        [core.model.WindowWorkspace { window_id: 1, workspace_id: 1 }],
+        1,
+        2,
+        1,
+        1,
+    )
+    let cfg = SuspenderConfig {}
+    let normal = provide { MockProbe(0, 0) } {
+        select_discard_candidates(state, cfg, now_ms)
+    }
+    assert normal.len() == 0
+
+    let warn = provide { MockProbe(1, 0) } {
+        select_discard_candidates(state, cfg, now_ms)
+    }
+    assert warn.len() == 0
+
+    let critical = provide { MockProbe(2, 0) } {
+        select_discard_candidates(state, cfg, now_ms)
+    }
+    assert critical.len() == 1
+    assert critical[0] == "idle-90s"
+}
+
+test "never suspends protected tabs even under critical pressure" {
+    let now_ms: u64 = 20_000_000
+    let two_hours_ago = now_ms - 7_200_000
+    let state = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab(
+                "active-tab",
+                1,
+                1,
+                two_hours_ago,
+                core.model.TabFlags { active: true },
+            ),
+            make_tab("split-pane-tab", 1, 1, two_hours_ago, core.model.TabFlags {}),
+            make_tab(
+                "audible-tab",
+                1,
+                1,
+                two_hours_ago,
+                core.model.TabFlags { audible: true },
+            ),
+            make_tab(
+                "essential-tab",
+                1,
+                1,
+                two_hours_ago,
+                core.model.TabFlags { essential: true },
+            ),
+            make_tab(
+                "pinned-tab",
+                1,
+                1,
+                two_hours_ago,
+                core.model.TabFlags { pinned: true },
+            ),
+            make_tab(
+                "exempt-tab",
+                1,
+                1,
+                two_hours_ago,
+                core.model.TabFlags { exempt: true },
+            ),
+            make_tab("sole-window-2-tab", 2, 1, two_hours_ago, core.model.TabFlags {}),
+        ],
+        [
+            core.model.Essential {
+                id: 1,
+                key: "essential-tab",
+                title: "Essential",
+                url: "https://example.com",
+                user_context_id: 0,
+            },
+        ],
+        [
+            core.model.SplitGroup {
+                id: 1,
+                window_id: 1,
+                workspace_id: 1,
+                tab_keys: ["active-tab", "split-pane-tab"],
+                ratios: [0.5, 0.5],
+            },
+        ],
+        [
+            core.model.WindowWorkspace { window_id: 1, workspace_id: 1 },
+            core.model.WindowWorkspace { window_id: 2, workspace_id: 1 },
+        ],
+        1,
+        2,
+        2,
+        2,
+    )
+    let cfg = SuspenderConfig {}
+    let got = provide { MockProbe(2, cfg.rss_soft_limit_bytes + 1) } {
+        select_discard_candidates(state, cfg, now_ms)
+    }
+    assert got.len() == 0
+}
+
+test "skips already-discarded tabs" {
+    let now_ms: u64 = 10_000_000
+    let state = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab(
+                "active",
+                1,
+                1,
+                now_ms,
+                core.model.TabFlags { active: true },
+            ),
+            make_tab(
+                "already-discarded",
+                1,
+                1,
+                now_ms - 7_200_000,
+                core.model.TabFlags { discarded: true },
+            ),
+            make_tab("eligible", 1, 1, now_ms - 3_600_000, core.model.TabFlags {}),
+        ],
+        [],
+        [],
+        [core.model.WindowWorkspace { window_id: 1, workspace_id: 1 }],
+        1,
+        2,
+        1,
+        1,
+    )
+    let cfg = SuspenderConfig {}
+    let got = provide { MockProbe(0, 0) } {
+        select_discard_candidates(state, cfg, now_ms)
+    }
+    assert got.len() == 1
+    assert got[0] == "eligible"
+}
+
+test "tightens idle cutoff when rss exceeds soft limit" {
+    let now_ms: u64 = 10_000_000
+    let cfg = SuspenderConfig {}
+    let state_10m = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab("active", 1, 1, now_ms, core.model.TabFlags { active: true }),
+            make_tab("idle-10m", 1, 1, now_ms - 600_000, core.model.TabFlags {}),
+        ],
+        [],
+        [],
+        [core.model.WindowWorkspace { window_id: 1, workspace_id: 1 }],
+        1,
+        2,
+        1,
+        1,
+    )
+    let at_limit = provide { MockProbe(0, cfg.rss_soft_limit_bytes) } {
+        select_discard_candidates(state_10m, cfg, now_ms)
+    }
+    assert at_limit.len() == 0
+
+    let over_limit = provide { MockProbe(0, cfg.rss_soft_limit_bytes + 1) } {
+        select_discard_candidates(state_10m, cfg, now_ms)
+    }
+    assert over_limit.len() == 1
+    assert over_limit[0] == "idle-10m"
+
+    let state_90s = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab("active", 1, 1, now_ms, core.model.TabFlags { active: true }),
+            make_tab("idle-90s", 1, 1, now_ms - 90_000, core.model.TabFlags {}),
+        ],
+        [],
+        [],
+        [core.model.WindowWorkspace { window_id: 1, workspace_id: 1 }],
+        1,
+        2,
+        1,
+        1,
+    )
+    let warn_at_limit = provide { MockProbe(1, cfg.rss_soft_limit_bytes) } {
+        select_discard_candidates(state_90s, cfg, now_ms)
+    }
+    assert warn_at_limit.len() == 0
+
+    let warn_over_limit = provide { MockProbe(1, cfg.rss_soft_limit_bytes + 1) } {
+        select_discard_candidates(state_90s, cfg, now_ms)
+    }
+    assert warn_over_limit.len() == 1
+    assert warn_over_limit[0] == "idle-90s"
+}
+
+test "split view protects only active workspace and falls back to default" {
+    let now_ms: u64 = 10_000_000
+    let two_hours_ago = now_ms - 7_200_000
+    let state = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+            core.model.Workspace {
+                id: 2,
+                name: "Work",
+                icon: "",
+                color: "",
+                user_context_id: 1,
+            },
+        ],
+        [
+            make_tab("w1-active-pane-a", 1, 1, two_hours_ago, core.model.TabFlags {}),
+            make_tab("w1-active-pane-b", 1, 1, two_hours_ago, core.model.TabFlags {}),
+            make_tab("w1-hidden-pane-a", 1, 2, two_hours_ago + 1, core.model.TabFlags {}),
+            make_tab("w1-hidden-pane-b", 1, 2, two_hours_ago + 2, core.model.TabFlags {}),
+        ],
+        [],
+        [
+            core.model.SplitGroup {
+                id: 1,
+                window_id: 1,
+                workspace_id: 1,
+                tab_keys: ["w1-active-pane-a", "w1-active-pane-b"],
+                ratios: [0.5, 0.5],
+            },
+            core.model.SplitGroup {
+                id: 2,
+                window_id: 1,
+                workspace_id: 2,
+                tab_keys: ["w1-hidden-pane-a", "w1-hidden-pane-b"],
+                ratios: [0.5, 0.5],
+            },
+        ],
+        [],
+        1,
+        3,
+        1,
+        3,
+    )
+    let cfg = SuspenderConfig {}
+    let got = provide { MockProbe(2, 0) } {
+        select_discard_candidates(state, cfg, now_ms)
+    }
+    assert got.len() == 2
+    assert got[0] == "w1-hidden-pane-a"
+    assert got[1] == "w1-hidden-pane-b"
+}
+
+test "skips sole remaining live tab and future timestamps" {
+    let now_ms: u64 = 10_000_000
+    let sole_live_state = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab(
+                "discarded",
+                1,
+                1,
+                now_ms - 7_200_000,
+                core.model.TabFlags { discarded: true },
+            ),
+            make_tab("last-live", 1, 1, now_ms - 7_200_000, core.model.TabFlags {}),
+        ],
+        [],
+        [],
+        [core.model.WindowWorkspace { window_id: 1, workspace_id: 1 }],
+        1,
+        2,
+        1,
+        1,
+    )
+    let cfg = SuspenderConfig {}
+    let sole_live = provide { MockProbe(2, 0) } {
+        select_discard_candidates(sole_live_state, cfg, now_ms)
+    }
+    assert sole_live.len() == 0
+
+    let skew_state = core.state.CoreState.from_snapshot(
+        [
+            core.model.Workspace {
+                id: 1,
+                name: "Personal",
+                icon: "",
+                color: "",
+                user_context_id: 0,
+            },
+        ],
+        [
+            make_tab("active", 1, 1, now_ms, core.model.TabFlags { active: true }),
+            make_tab("future", 1, 1, now_ms + 60_000, core.model.TabFlags {}),
+            make_tab("same-ms", 1, 1, now_ms, core.model.TabFlags {}),
+            make_tab("tie-b", 1, 1, now_ms - 3_600_000, core.model.TabFlags {}),
+            make_tab("tie-a", 1, 1, now_ms - 3_600_000, core.model.TabFlags {}),
+        ],
+        [],
+        [],
+        [core.model.WindowWorkspace { window_id: 1, workspace_id: 1 }],
+        1,
+        2,
+        1,
+        1,
+    )
+    let skewed = provide { MockProbe(2, 0) } {
+        select_discard_candidates(skew_state, SuspenderConfig { critical_idle_ms: 0 }, now_ms)
+    }
+    assert skewed.len() == 2
+    assert skewed[0] == "tie-a"
+    assert skewed[1] == "tie-b"
+}
+
+@target(os: "macos")
+test "native macos mem probe links and returns bounded values" {
+    provide { NativeMemProbe, MemProbe.MacOs } {
+        let level = MemProbe.pressure_level()
+        let rss = MemProbe.rss_bytes()
+        assert level <= 2
+        assert rss > 0
+    }
+}
