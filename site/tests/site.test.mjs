@@ -91,3 +91,109 @@ test('Task 2: site/styles.css implements Bloodhound tokens, light parity, ink st
   assert.doesNotMatch(css, /radial-gradient\s*\(/i, 'DESIGN.md §7 forbids radial crimson glows / decorative gradients');
 });
 
+test('Task 3: BENCHMARKS and computeDelta match docs/benchmarks.md verbatim', async () => {
+  const { BENCHMARKS, computeDelta } = await import('../lib.js');
+  assert.equal(BENCHMARKS.length, 7, 'expected 7 benchmark metrics');
+
+  const idleRam = BENCHMARKS.find((b) => b.id === 'idle-ram');
+  assert.equal(idleRam.bloodhound, 1395.2);
+  assert.equal(idleRam.zen, 3036.6);
+  assert.equal(idleRam.firefox, 1919.5);
+  assert.deepEqual(computeDelta(idleRam.bloodhound, idleRam.zen), {
+    pct: -54.1,
+    formatted: '-54.1%',
+    isWin: true,
+  });
+  assert.deepEqual(computeDelta(idleRam.bloodhound, idleRam.firefox), {
+    pct: -27.3,
+    formatted: '-27.3%',
+    isWin: true,
+  });
+
+  const multiRam = BENCHMARKS.find((b) => b.id === 'multi-ram');
+  assert.equal(computeDelta(multiRam.bloodhound, multiRam.zen).formatted, '-60.1%');
+
+  const coldStart = BENCHMARKS.find((b) => b.id === 'cold-startup');
+  assert.deepEqual(computeDelta(coldStart.bloodhound, coldStart.firefox), {
+    pct: 5.4,
+    formatted: '+5.4%',
+    isWin: false,
+  });
+});
+
+test('Task 3: detectPlatform handles macOS, Linux x86_64/arm64, Windows, and unknown UA', async () => {
+  const { detectPlatform } = await import('../lib.js');
+
+  assert.equal(detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)').os, 'macos');
+  assert.equal(detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)').assetKey, 'macos-dmg');
+
+  const linuxX64 = detectPlatform('Mozilla/5.0 (X11; Linux x86_64)');
+  assert.equal(linuxX64.os, 'linux');
+  assert.equal(linuxX64.arch, 'x86_64');
+  assert.equal(linuxX64.assetKey, 'linux-appimage-x64');
+
+  const linuxArm = detectPlatform('Mozilla/5.0 (X11; Linux aarch64)');
+  assert.equal(linuxArm.os, 'linux');
+  assert.equal(linuxArm.arch, 'arm64');
+
+  const win = detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+  assert.equal(win.os, 'windows');
+  assert.equal(win.assetKey, 'windows-exe-x64');
+
+  const unknown = detectPlatform('CustomBot/1.0');
+  assert.equal(unknown.os, 'unknown');
+  assert.equal(unknown.label, 'Download Bloodhound');
+});
+
+test('Task 3: matchReleaseAssets resolves platform binaries and degrades cleanly on null/empty', async () => {
+  const { matchReleaseAssets, RELEASES_FALLBACK_URL } = await import('../lib.js');
+
+  const fallback = matchReleaseAssets(null);
+  assert.equal(fallback.fallbackUrl, RELEASES_FALLBACK_URL);
+  assert.equal(fallback.checksumsUrl, RELEASES_FALLBACK_URL);
+  assert.deepEqual(fallback.assets, {});
+
+  const resolved = matchReleaseAssets({
+    tag_name: 'v0.1.0',
+    html_url: 'https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.1.0',
+    assets: [
+      { name: 'Bloodhound-0.1.0-macos-arm64.dmg', browser_download_url: 'https://example.test/macos.dmg', size: 120 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-macos-arm64.tar.gz', browser_download_url: 'https://example.test/macos.tar.gz', size: 110 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-linux-x86_64.AppImage', browser_download_url: 'https://example.test/linux.AppImage', size: 105 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-linux-x86_64.deb', browser_download_url: 'https://example.test/linux.deb', size: 95 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-linux-x86_64.tar.gz', browser_download_url: 'https://example.test/linux.tar.gz', size: 98 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-windows-x86_64-setup.exe', browser_download_url: 'https://example.test/win-setup.exe', size: 102 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-windows-x86_64.zip', browser_download_url: 'https://example.test/win.zip', size: 108 * 1024 * 1024 },
+      { name: 'SHA256SUMS.txt', browser_download_url: 'https://example.test/SHA256SUMS.txt', size: 1024 },
+    ],
+  });
+
+  assert.equal(resolved.tag, 'v0.1.0');
+  assert.equal(resolved.assets['macos-dmg'].url, 'https://example.test/macos.dmg');
+  assert.equal(resolved.assets['linux-appimage-x64'].url, 'https://example.test/linux.AppImage');
+  assert.equal(resolved.assets['windows-exe-x64'].url, 'https://example.test/win-setup.exe');
+  assert.equal(resolved.checksumsUrl, 'https://example.test/SHA256SUMS.txt');
+});
+
+test('Task 3: fuzzyScore and clampSplitRatio handle boundary and empty inputs', async () => {
+  const { fuzzyScore, clampSplitRatio } = await import('../lib.js');
+
+  assert.equal(fuzzyScore('', 'Anything'), 0);
+  assert.equal(fuzzyScore('xyz', 'Bloodhound'), null);
+  const startHit = fuzzyScore('bh', 'Bloodhound');
+  const midHit = fuzzyScore('bh', 'My-Bloodhound');
+  assert.ok(startHit > midHit, 'start-of-string match should score higher than mid-string match');
+
+  assert.equal(clampSplitRatio(0.05), 0.25);
+  assert.equal(clampSplitRatio(0.5), 0.5);
+  assert.equal(clampSplitRatio(0.95), 0.75);
+});
+
+test('Task 3: site/app.js exists and guards localStorage with try/catch', () => {
+  const appPath = path.join(SITE_DIR, 'app.js');
+  assert.ok(fs.existsSync(appPath), 'site/app.js must exist');
+  const src = fs.readFileSync(appPath, 'utf8');
+  assert.match(src, /try\s*\{[\s\S]*localStorage[\s\S]*\}\s*catch/, 'localStorage access must be guarded by try/catch');
+});
+
+
