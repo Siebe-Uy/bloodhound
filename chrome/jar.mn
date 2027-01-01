@@ -11,3 +11,4 @@ browser.jar:
   content/bloodhound/modules/BloodhoundWorkspaces.sys.mjs      (modules/BloodhoundWorkspaces.sys.mjs)
   content/bloodhound/modules/BloodhoundSplitView.sys.mjs       (modules/BloodhoundSplitView.sys.mjs)
   content/bloodhound/modules/BloodhoundSuspender.sys.mjs       (modules/BloodhoundSuspender.sys.mjs)
+  content/bloodhound/modules/BloodhoundUpdater.sys.mjs         (modules/BloodhoundUpdater.sys.mjs)

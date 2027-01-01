@@ -219,6 +219,7 @@ priv fn sync_chrome_sources(root: str, vendor: str) needs { std.sys.Fs } fails {
         "modules/BloodhoundWorkspaces.sys.mjs",
         "modules/BloodhoundSplitView.sys.mjs",
         "modules/BloodhoundSuspender.sys.mjs",
+        "modules/BloodhoundUpdater.sys.mjs",
     ]
     for rel in files {
         let src = path_join(path_join(root, "chrome"), rel)
