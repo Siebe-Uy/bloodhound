@@ -720,6 +720,240 @@
 }
 
 /* ==========================================================================
+ * Collapsible Per-Workspace Tab Folders (30px headers, 16px indent + 1px guide)
+ * ========================================================================== */
+
+.bloodhound-folder-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bloodhound-folder-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 30px;
+  min-height: 30px;
+  gap: 2px;
+  padding-inline-end: 4px;
+  border-radius: var(--bh-radius-sm);
+  background: transparent;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+.bloodhound-folder-header:hover {
+  background: var(--bh-bg-surface);
+}
+
+.bloodhound-folder-header[data-collapsed="true"][data-has-active="true"] {
+  background: var(--bh-bg-surface);
+}
+
+.bloodhound-folder-header[data-collapsed="true"][data-has-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--bh-accent);
+}
+
+.bloodhound-folder-header[data-collapsed="true"][data-has-active="true"] .bloodhound-folder-toggle {
+  color: var(--bh-text-primary);
+}
+
+.bloodhound-folder-toggle {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--bh-radius-sm);
+  background: transparent;
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-align: start;
+  cursor: pointer;
+  transition: color var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+.bloodhound-folder-header:hover .bloodhound-folder-toggle {
+  color: var(--bh-text-primary);
+}
+
+.bloodhound-folder-chevron {
+  flex: 0 0 auto;
+  width: 12px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--bh-text-secondary);
+}
+
+.bloodhound-folder-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bloodhound-folder-count {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--bh-border-subtle);
+  border-radius: var(--bh-radius-xs);
+  background: var(--bh-bg-surface);
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-mono);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.bloodhound-folder-header[data-collapsed="true"][data-has-active="true"] .bloodhound-folder-count {
+  border-color: var(--bh-crimson-border);
+  background: var(--bh-crimson-soft);
+  color: var(--bh-text-primary);
+}
+
+.bloodhound-folder-rename,
+.bloodhound-folder-delete {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--bh-radius-xs);
+  background: transparent;
+  color: var(--bh-text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--bh-duration-fast) var(--bh-ease-out),
+              background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+.bloodhound-folder-header:hover .bloodhound-folder-rename,
+.bloodhound-folder-header:hover .bloodhound-folder-delete,
+.bloodhound-folder-header:focus-within .bloodhound-folder-rename,
+.bloodhound-folder-header:focus-within .bloodhound-folder-delete {
+  opacity: 1;
+}
+
+.bloodhound-folder-rename:hover,
+.bloodhound-folder-delete:hover {
+  background: var(--bh-bg-elevated);
+  color: var(--bh-text-primary);
+}
+
+.bloodhound-folder-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-inline-start: 12px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--bh-border-subtle);
+}
+
+.bloodhound-tab-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.bloodhound-tab-list-actions .bloodhound-new-tab-button {
+  flex: 1 1 auto;
+  margin-top: 0;
+}
+
+.bloodhound-new-folder-button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--bh-radius-sm);
+  background: transparent;
+  color: var(--bh-text-secondary);
+  font-family: var(--bh-font-sans);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--bh-duration-fast) var(--bh-ease-out),
+              color var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+.bloodhound-new-folder-button:hover {
+  background: var(--bh-bg-surface);
+  color: var(--bh-text-primary);
+}
+
+/* Inline collapsed-rail styling for Tab Folders */
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-name,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-rename,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-delete,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-label,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-pin,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-split,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-close,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-new-folder-button {
+  display: none;
+}
+
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-header {
+  padding-inline-end: 0;
+}
+
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-toggle {
+  justify-content: center;
+  padding: 0;
+  gap: 2px;
+}
+
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-children {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: 4px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--bh-border-subtle);
+}
+
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-children .bloodhound-tab-row {
+  width: 100%;
+  justify-content: center;
+  padding-inline-end: 0;
+}
+
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-children .bloodhound-tab-item {
+  justify-content: center;
+  padding: 0;
+}
+
+/* ==========================================================================
  * Workspace Switcher (Bottom Bar, 28px Pills, 6px Radius, Container Dot)
  * ========================================================================== */
 
@@ -1034,6 +1268,12 @@
   .bloodhound-pinned-tab-promote,
   .bloodhound-tab-row,
   .bloodhound-tab-item,
+  .bloodhound-folder-header,
+  .bloodhound-folder-toggle,
+  .bloodhound-folder-rename,
+  .bloodhound-folder-delete,
+  .bloodhound-new-tab-button,
+  .bloodhound-new-folder-button,
   .bloodhound-workspace-pill,
   .bloodhound-split-divider {
     transition: none;

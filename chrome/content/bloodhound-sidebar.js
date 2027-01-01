@@ -593,14 +593,28 @@ export function createSidebarController(deps = {}) {
 
     renderTabList(
       tabs = [],
-      { activeKey = "", onSelect, onPin, onSplit, onClose, onNewTab } = {}
+      {
+        activeKey = "",
+        folders = [],
+        tabFolderMap = {},
+        onSelect,
+        onPin,
+        onSplit,
+        onClose,
+        onNewTab,
+        onCreateFolder,
+        onToggleFolder,
+        onRenameFolder,
+        onDeleteFolder,
+      } = {}
     ) {
       const container = el("bloodhound-tab-list");
       const doc = getDoc();
       if (!container || !doc?.createElement) {
         return;
       }
-      const rows = tabs.map((tab) => {
+
+      const buildTabRow = (tab) => {
         const row = doc.createElement("div");
         row.className = "bloodhound-tab-row";
         row.setAttribute?.("role", "listitem");
@@ -664,22 +678,159 @@ export function createSidebarController(deps = {}) {
           row.appendChild(closeBtn);
         }
         return row;
-      });
+      };
 
-      if (typeof onNewTab === "function") {
+      const folderList = Array.isArray(folders) ? folders : [];
+      const folderMap = tabFolderMap && typeof tabFolderMap === "object" ? tabFolderMap : {};
+      const tabsByFolder = new Map();
+      for (const folder of folderList) {
+        const fid = Number(folder?.id);
+        if (Number.isFinite(fid) && fid > 0) {
+          tabsByFolder.set(fid, []);
+        }
+      }
+
+      const ungroupedTabs = [];
+      for (const tab of tabs) {
+        const fid = Number(folderMap[tab.key]);
+        if (Number.isFinite(fid) && fid > 0 && tabsByFolder.has(fid)) {
+          tabsByFolder.get(fid).push(tab);
+        } else {
+          ungroupedTabs.push(tab);
+        }
+      }
+
+      const nodes = [];
+
+      for (const folder of folderList) {
+        const fid = Number(folder?.id);
+        const childTabs = tabsByFolder.get(fid) ?? [];
+        const isCollapsed = Boolean(folder?.collapsed);
+        const hasActive = Boolean(activeKey && childTabs.some((t) => t.key === activeKey));
+        const folderName = folder?.name || "Untitled Folder";
+
+        const group = doc.createElement("div");
+        group.className = "bloodhound-folder-group";
+        group.setAttribute?.("data-folder-id", String(folder?.id ?? ""));
+        group.setAttribute?.("data-collapsed", String(isCollapsed));
+        group.setAttribute?.("data-has-active", String(hasActive));
+
+        const header = doc.createElement("div");
+        header.className = "bloodhound-folder-header";
+        header.setAttribute?.("data-folder-id", String(folder?.id ?? ""));
+        header.setAttribute?.("data-collapsed", String(isCollapsed));
+        header.setAttribute?.("data-has-active", String(hasActive));
+        header.addEventListener?.("click", () => onToggleFolder?.(folder));
+
+        const toggleBtn = doc.createElement("button");
+        toggleBtn.className = "bloodhound-folder-toggle";
+        toggleBtn.setAttribute?.("type", "button");
+        toggleBtn.setAttribute?.("aria-expanded", String(!isCollapsed));
+        toggleBtn.setAttribute?.("title", folderName);
+        toggleBtn.addEventListener?.("click", (evt) => {
+          evt?.stopPropagation?.();
+          onToggleFolder?.(folder);
+        });
+
+        const chevron = doc.createElement("span");
+        chevron.className = "bloodhound-folder-chevron";
+        chevron.setAttribute?.("aria-hidden", "true");
+        chevron.textContent = isCollapsed ? "▸" : "▾";
+        toggleBtn.appendChild(chevron);
+
+        const nameSpan = doc.createElement("span");
+        nameSpan.className = "bloodhound-folder-name";
+        nameSpan.textContent = folderName;
+        toggleBtn.appendChild(nameSpan);
+
+        if (isCollapsed) {
+          const countPill = doc.createElement("span");
+          countPill.className = "bloodhound-folder-count";
+          countPill.textContent = String(childTabs.length);
+          toggleBtn.appendChild(countPill);
+        }
+
+        header.appendChild(toggleBtn);
+
+        if (typeof onRenameFolder === "function") {
+          const renameBtn = doc.createElement("button");
+          renameBtn.className = "bloodhound-folder-rename";
+          renameBtn.setAttribute?.("type", "button");
+          renameBtn.setAttribute?.("aria-label", `Rename folder ${folderName}`);
+          renameBtn.setAttribute?.("title", "Rename folder");
+          renameBtn.textContent = "✎";
+          renameBtn.addEventListener?.("click", (evt) => {
+            evt?.stopPropagation?.();
+            onRenameFolder(folder);
+          });
+          header.appendChild(renameBtn);
+        }
+
+        if (typeof onDeleteFolder === "function") {
+          const deleteBtn = doc.createElement("button");
+          deleteBtn.className = "bloodhound-folder-delete";
+          deleteBtn.setAttribute?.("type", "button");
+          deleteBtn.setAttribute?.("aria-label", `Delete folder ${folderName}`);
+          deleteBtn.setAttribute?.("title", "Delete folder");
+          deleteBtn.textContent = "×";
+          deleteBtn.addEventListener?.("click", (evt) => {
+            evt?.stopPropagation?.();
+            onDeleteFolder(folder);
+          });
+          header.appendChild(deleteBtn);
+        }
+
+        group.appendChild(header);
+
+        if (!isCollapsed && childTabs.length > 0) {
+          const childrenEl = doc.createElement("div");
+          childrenEl.className = "bloodhound-folder-children";
+          childrenEl.setAttribute?.("role", "list");
+          for (const tab of childTabs) {
+            childrenEl.appendChild(buildTabRow(tab));
+          }
+          group.appendChild(childrenEl);
+        }
+
+        nodes.push(group);
+      }
+
+      for (const tab of ungroupedTabs) {
+        nodes.push(buildTabRow(tab));
+      }
+
+      if (typeof onCreateFolder === "function") {
+        const actionsRow = doc.createElement("div");
+        actionsRow.className = "bloodhound-tab-list-actions";
+        if (typeof onNewTab === "function") {
+          const newTabBtn = doc.createElement("button");
+          newTabBtn.className = "bloodhound-new-tab-button";
+          newTabBtn.setAttribute?.("type", "button");
+          newTabBtn.textContent = "+ New Tab";
+          newTabBtn.addEventListener?.("click", () => onNewTab());
+          actionsRow.appendChild(newTabBtn);
+        }
+        const newFolderBtn = doc.createElement("button");
+        newFolderBtn.className = "bloodhound-new-folder-button";
+        newFolderBtn.setAttribute?.("type", "button");
+        newFolderBtn.textContent = "+ Folder";
+        newFolderBtn.addEventListener?.("click", () => onCreateFolder());
+        actionsRow.appendChild(newFolderBtn);
+        nodes.push(actionsRow);
+      } else if (typeof onNewTab === "function") {
         const newTabBtn = doc.createElement("button");
         newTabBtn.className = "bloodhound-new-tab-button";
         newTabBtn.setAttribute?.("type", "button");
         newTabBtn.textContent = "+ New Tab";
         newTabBtn.addEventListener?.("click", () => onNewTab());
-        rows.push(newTabBtn);
+        nodes.push(newTabBtn);
       }
 
       if (typeof container.replaceChildren === "function") {
-        container.replaceChildren(...rows);
+        container.replaceChildren(...nodes);
       } else {
-        for (const row of rows) {
-          container.appendChild(row);
+        for (const node of nodes) {
+          container.appendChild(node);
         }
       }
     },
@@ -1483,6 +1634,54 @@ export function removeEssentialItem(
   return { removed: true, tab: openTab, window: found?.window ?? null };
 }
 
+export function activateQuickSwitcherResult(
+  item,
+  { workspaces, bridge, gBrowser, windowId, onRender } = {}
+) {
+  if (!item) {
+    return null;
+  }
+  if (item.kind === "workspace") {
+    const wsId = Number(item.id_or_key);
+    workspaces?.switchWorkspace?.(windowId, wsId, gBrowser);
+    onRender?.(wsId);
+    return { kind: "workspace", workspaceId: wsId };
+  }
+  if (item.kind === "folder") {
+    const folderId = Number(item.id_or_key);
+    if (!Number.isFinite(folderId) || folderId <= 0) {
+      return null;
+    }
+    let wsId = Number(item.workspace_id);
+    if (!Number.isFinite(wsId) || wsId <= 0) {
+      const allFolders = bridge?.listFolders?.(0) ?? [];
+      const match = allFolders.find((f) => Number(f?.id) === folderId);
+      wsId = Number(match?.workspace_id);
+    }
+    const expandRes = bridge?.setFolderCollapsed?.(folderId, false);
+    if (expandRes?.ok) {
+      bridge?.saveState?.();
+    }
+    if (Number.isFinite(wsId) && wsId > 0) {
+      workspaces?.switchWorkspace?.(windowId, wsId, gBrowser);
+      onRender?.(wsId);
+    } else {
+      onRender?.();
+    }
+    return {
+      kind: "folder",
+      folderId,
+      workspaceId: Number.isFinite(wsId) && wsId > 0 ? wsId : null,
+    };
+  }
+  const tab = workspaces?.findTabByKey?.(gBrowser, item.id_or_key);
+  if (tab && gBrowser) {
+    gBrowser.selectedTab = tab;
+    return { kind: "tab", tab };
+  }
+  return null;
+}
+
 function bootstrapInFirefox() {
   if (
     typeof globalThis.ChromeUtils?.importESModule !== "function" ||
@@ -1646,8 +1845,16 @@ function bootstrapInFirefox() {
             }
           },
         });
+        const folders = BloodhoundBridge.isReady
+          ? BloodhoundBridge.listFolders?.(activeId) ?? []
+          : [];
+        const tabFolderMap = BloodhoundBridge.isReady
+          ? BloodhoundBridge.getTabFolders?.(activeId) ?? {}
+          : {};
         controller.renderTabList(regularTabs, {
           activeKey,
+          folders,
+          tabFolderMap,
           onSelect: (item) => {
             if (item.tab) {
               globalThis.gBrowser.selectedTab = item.tab;
@@ -1690,6 +1897,56 @@ function bootstrapInFirefox() {
               }
             );
             if (created) {
+              renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+            }
+          },
+          onCreateFolder: BloodhoundBridge.isReady
+            ? () => {
+                const rawName = globalThis.window?.prompt?.("New folder name:", "");
+                const name = String(rawName ?? "").trim();
+                if (!name) {
+                  return;
+                }
+                const wsId = workspaces.getActiveWorkspaceId(windowId);
+                const res = BloodhoundBridge.createFolder?.(wsId, name);
+                if (res?.ok) {
+                  BloodhoundBridge.saveState?.();
+                  renderSidebarSections(wsId);
+                }
+              }
+            : undefined,
+          onToggleFolder: (folder) => {
+            if (!folder || !BloodhoundBridge.isReady) {
+              return;
+            }
+            const res = BloodhoundBridge.setFolderCollapsed?.(folder.id, !folder.collapsed);
+            if (res?.ok) {
+              BloodhoundBridge.saveState?.();
+              renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+            }
+          },
+          onRenameFolder: (folder) => {
+            if (!folder || !BloodhoundBridge.isReady) {
+              return;
+            }
+            const rawName = globalThis.window?.prompt?.("Rename folder:", folder.name || "");
+            const name = String(rawName ?? "").trim();
+            if (!name || name === folder.name) {
+              return;
+            }
+            const res = BloodhoundBridge.renameFolder?.(folder.id, name);
+            if (res?.ok) {
+              BloodhoundBridge.saveState?.();
+              renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+            }
+          },
+          onDeleteFolder: (folder) => {
+            if (!folder || !BloodhoundBridge.isReady) {
+              return;
+            }
+            const res = BloodhoundBridge.deleteFolder?.(folder.id);
+            if (res?.ok) {
+              BloodhoundBridge.saveState?.();
               renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
             }
           },
@@ -1778,18 +2035,15 @@ function bootstrapInFirefox() {
             onRender: () => renderSidebarSections(workspaces.getActiveWorkspaceId(windowId)),
           });
         },
-        onActivateResult: (item) => {
-          if (item.kind === "workspace") {
-            const wsId = Number(item.id_or_key);
-            workspaces.switchWorkspace(windowId, wsId, globalThis.gBrowser);
-            renderSidebarSections(wsId);
-            return;
-          }
-          const tab = workspaces.findTabByKey(globalThis.gBrowser, item.id_or_key);
-          if (tab) {
-            globalThis.gBrowser.selectedTab = tab;
-          }
-        },
+        onActivateResult: (item) =>
+          activateQuickSwitcherResult(item, {
+            workspaces,
+            bridge: BloodhoundBridge,
+            gBrowser: globalThis.gBrowser,
+            windowId,
+            onRender: (wsId) =>
+              renderSidebarSections(wsId ?? workspaces.getActiveWorkspaceId(windowId)),
+          }),
       });
 
       let renderScheduled = false;

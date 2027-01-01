@@ -27,6 +27,7 @@ import {
 } from "../modules/BloodhoundSuspender.sys.mjs";
 import {
   SIDEBAR_COMPACT_PREF,
+  activateQuickSwitcherResult,
   collectSidebarSections,
   createSidebarController,
   isMacOSPlatform,
@@ -2755,5 +2756,188 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(upserts[0].flags.essential, false);
     assert.equal(saves, 1);
     assert.equal(rendered, 1);
+  });
+
+  it("renderTabList groups tabs into folders, hides collapsed children with count badge, and marks active collapsed folder", () => {
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({ "bloodhound-tab-list": tabListEl });
+    const ctrl = createSidebarController({ document: doc, window: new FakeElement("window") });
+
+    const folders = [
+      { id: 1, workspace_id: 1, name: "Research", collapsed: false },
+      { id: 2, workspace_id: 1, name: "Specs", collapsed: true },
+    ];
+    const tabs = [
+      { key: "t1", title: "Paper A", url: "https://a.example", icon: "" },
+      { key: "t2", title: "Spec 1", url: "https://s1.example", icon: "" },
+      { key: "t3", title: "Spec 2", url: "https://s2.example", icon: "" },
+      { key: "t4", title: "Loose Tab", url: "https://loose.example", icon: "" },
+    ];
+    const tabFolderMap = { t1: 1, t2: 2, t3: 2 };
+
+    ctrl.renderTabList(tabs, {
+      activeKey: "t2",
+      folders,
+      tabFolderMap,
+    });
+
+    // Two folder groups rendered above the ungrouped tab row
+    assert.equal(tabListEl.children.length, 3);
+    const group1 = tabListEl.children[0];
+    const group2 = tabListEl.children[1];
+    const ungroupedRow = tabListEl.children[2];
+
+    assert.equal(group1.classList.contains("bloodhound-folder-group"), true);
+    assert.equal(group1.getAttribute("data-folder-id"), "1");
+    assert.equal(group1.getAttribute("data-collapsed"), "false");
+    assert.equal(group1.getAttribute("data-has-active"), "false");
+    assert.equal(group1.querySelectorAll(".bloodhound-folder-chevron")[0].textContent, "▾");
+    assert.equal(group1.querySelectorAll(".bloodhound-folder-name")[0].textContent, "Research");
+    assert.equal(group1.querySelectorAll(".bloodhound-folder-count").length, 0);
+    const group1Children = group1.querySelectorAll(".bloodhound-folder-children")[0];
+    assert.ok(group1Children);
+    assert.equal(group1Children.querySelectorAll(".bloodhound-tab-row").length, 1);
+    assert.equal(
+      group1Children.querySelectorAll(".bloodhound-tab-row")[0].getAttribute("data-tab-key"),
+      "t1"
+    );
+
+    // Collapsed folder hides children, shows tab count badge, and marks data-has-active="true"
+    assert.equal(group2.classList.contains("bloodhound-folder-group"), true);
+    assert.equal(group2.getAttribute("data-folder-id"), "2");
+    assert.equal(group2.getAttribute("data-collapsed"), "true");
+    assert.equal(group2.getAttribute("data-has-active"), "true");
+    const header2 = group2.querySelectorAll(".bloodhound-folder-header")[0];
+    assert.equal(header2.getAttribute("data-has-active"), "true");
+    assert.equal(group2.querySelectorAll(".bloodhound-folder-chevron")[0].textContent, "▸");
+    assert.equal(group2.querySelectorAll(".bloodhound-folder-count")[0].textContent, "2");
+    assert.equal(group2.querySelectorAll(".bloodhound-folder-children").length, 0);
+    assert.equal(group2.querySelectorAll(".bloodhound-tab-row").length, 0);
+
+    // Ungrouped tab renders after folder groups
+    assert.equal(ungroupedRow.classList.contains("bloodhound-tab-row"), true);
+    assert.equal(ungroupedRow.getAttribute("data-tab-key"), "t4");
+  });
+
+  it("wires folder toggle, rename, delete, and + Folder actions in renderTabList", () => {
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({ "bloodhound-tab-list": tabListEl });
+    const ctrl = createSidebarController({ document: doc, window: new FakeElement("window") });
+
+    const toggled = [];
+    const renamed = [];
+    const deleted = [];
+    let createdFolders = 0;
+    let createdTabs = 0;
+
+    const folder = { id: 5, workspace_id: 1, name: "Work", collapsed: false };
+    ctrl.renderTabList([], {
+      folders: [folder],
+      tabFolderMap: {},
+      onToggleFolder: (f) => toggled.push(f.id),
+      onRenameFolder: (f) => renamed.push(f.id),
+      onDeleteFolder: (f) => deleted.push(f.id),
+      onCreateFolder: () => {
+        createdFolders += 1;
+      },
+      onNewTab: () => {
+        createdTabs += 1;
+      },
+    });
+
+    const toggleBtn = tabListEl.querySelectorAll(".bloodhound-folder-toggle")[0];
+    const renameBtn = tabListEl.querySelectorAll(".bloodhound-folder-rename")[0];
+    const deleteBtn = tabListEl.querySelectorAll(".bloodhound-folder-delete")[0];
+    const newTabBtn = tabListEl.querySelectorAll(".bloodhound-new-tab-button")[0];
+    const newFolderBtn = tabListEl.querySelectorAll(".bloodhound-new-folder-button")[0];
+
+    assert.ok(toggleBtn);
+    assert.ok(renameBtn);
+    assert.ok(deleteBtn);
+    assert.ok(newTabBtn);
+    assert.ok(newFolderBtn);
+    assert.equal(renameBtn.textContent, "✎");
+    assert.equal(deleteBtn.textContent, "×");
+    assert.equal(newFolderBtn.textContent, "+ Folder");
+
+    toggleBtn.dispatchEvent({ type: "click" });
+    renameBtn.dispatchEvent({ type: "click" });
+    deleteBtn.dispatchEvent({ type: "click" });
+    newTabBtn.dispatchEvent({ type: "click" });
+    newFolderBtn.dispatchEvent({ type: "click" });
+
+    assert.deepEqual(toggled, [5]);
+    assert.deepEqual(renamed, [5]);
+    assert.deepEqual(deleted, [5]);
+    assert.equal(createdTabs, 1);
+    assert.equal(createdFolders, 1);
+  });
+
+  it("quick-switcher activates folder result by switching to its workspace and expanding it", () => {
+    const overlay = new FakeElement("div", "bloodhound-quick-switcher");
+    overlay.hidden = true;
+    const input = new FakeElement("input", "bloodhound-quick-switcher-input");
+    const resultsEl = new FakeElement("div", "bloodhound-quick-switcher-results");
+    const doc = createFakeDocument({
+      "bloodhound-quick-switcher": overlay,
+      "bloodhound-quick-switcher-input": input,
+      "bloodhound-quick-switcher-results": resultsEl,
+    });
+    const win = new FakeElement("window");
+
+    const switched = [];
+    const collapsedCalls = [];
+    const rendered = [];
+    let saved = 0;
+
+    const bridge = {
+      isReady: true,
+      search: () => [
+        { kind: "folder", id_or_key: "3", title: "Design", subtitle: "Work", score: 80 },
+      ],
+      listFolders: (wsId) =>
+        wsId === 0
+          ? [{ id: 3, workspace_id: 2, name: "Design", collapsed: true }]
+          : [],
+      setFolderCollapsed: (folderId, collapsed) => {
+        collapsedCalls.push({ folderId, collapsed });
+        return { ok: true, code: BH_OK };
+      },
+      saveState: () => {
+        saved += 1;
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const workspaces = {
+      switchWorkspace: (winId, wsId, gBrowser) => {
+        switched.push({ winId, wsId, gBrowser });
+      },
+      findTabByKey: () => null,
+    };
+    const fakeGBrowser = { selectedTab: null };
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      bridge,
+      onActivateResult: (item) =>
+        activateQuickSwitcherResult(item, {
+          workspaces,
+          bridge,
+          gBrowser: fakeGBrowser,
+          windowId: 9,
+          onRender: (wsId) => rendered.push(wsId),
+        }),
+    });
+    ctrl.init();
+    ctrl.openQuickSwitcher("switch");
+    ctrl.activateSelectedResult();
+
+    assert.deepEqual(switched, [{ winId: 9, wsId: 2, gBrowser: fakeGBrowser }]);
+    assert.deepEqual(collapsedCalls, [{ folderId: 3, collapsed: false }]);
+    assert.deepEqual(rendered, [2]);
+    assert.equal(saved, 1);
+    ctrl.destroy();
   });
 });
