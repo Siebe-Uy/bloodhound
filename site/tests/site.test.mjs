@@ -75,3 +75,19 @@ test('Task 1: .github/workflows/pages.yml deploys site/ via GitHub Pages actions
   assert.match(yml, /path:\s*site/, 'workflow must upload path: site');
   assert.match(yml, /actions\/deploy-pages@v4/, 'workflow must use actions/deploy-pages@v4');
 });
+
+test('Task 2: site/styles.css implements Bloodhound tokens, light parity, ink stamp, and zero AI-slop effects', () => {
+  const cssPath = path.join(SITE_DIR, 'styles.css');
+  assert.ok(fs.existsSync(cssPath), 'site/styles.css must exist');
+  const css = fs.readFileSync(cssPath, 'utf8');
+
+  for (const hex of ['#0D0E12', '#13151B', '#1A1D25', '#D91F3E', '#FFFFFF', '#F7F7F9']) {
+    assert.ok(css.toUpperCase().includes(hex), `missing Bloodhound palette token ${hex}`);
+  }
+  assert.match(css, /\[data-theme="light"\]/, 'missing light theme parity block');
+  assert.match(css, /url\(#bh-stamp-ink\)/, 'missing crimson ink-stamp SVG filter reference');
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/, 'missing prefers-reduced-motion rule');
+  assert.doesNotMatch(css, /backdrop-filter\s*:/i, 'DESIGN.md §7 forbids backdrop-filter / glassmorphism');
+  assert.doesNotMatch(css, /radial-gradient\s*\(/i, 'DESIGN.md §7 forbids radial crimson glows / decorative gradients');
+});
+
