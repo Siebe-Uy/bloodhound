@@ -494,8 +494,6 @@ export function createBloodhoundWorkspaces(deps = {}) {
       const targetCid = manager.getContainerForWorkspace(targetWorkspaceId);
       const activeWorkspaceId = manager.getActiveWorkspaceId(windowId);
 
-      bridge?.setTabFolder?.(oldKey, 0);
-
       const selectFallbackInActiveWorkspace = (excludeTabs) => {
         if (!gBrowser) {
           return;
@@ -534,6 +532,7 @@ export function createBloodhoundWorkspaces(deps = {}) {
       };
 
       if (currentCid === targetCid) {
+        bridge?.setTabFolder?.(oldKey, 0);
         tabWorkspaceByKey.set(oldKey, targetWorkspaceId);
         manager.syncTab(tab, windowId, { workspaceId: targetWorkspaceId });
         if (gBrowser) {
@@ -574,6 +573,7 @@ export function createBloodhoundWorkspaces(deps = {}) {
       if (!newTab) {
         return { ok: false, tab, reopened: false };
       }
+      bridge?.setTabFolder?.(oldKey, 0);
       if (wasPinned && typeof gBrowser.pinTab === "function") {
         gBrowser.pinTab(newTab);
       }

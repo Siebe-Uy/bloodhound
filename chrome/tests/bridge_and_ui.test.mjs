@@ -1163,6 +1163,60 @@ describe("BloodhoundWorkspaces", () => {
     assert.equal(crossRes.tab.hidden, true);
   });
 
+  it("moveTabToWorkspace leaves folder untouched when cross-container reopen fails", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const folderClears = [];
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+        { id: 2, name: "Work", icon: "briefcase", color: "blue", user_context_id: 5 },
+      ],
+      listEssentials: () => [],
+      setTabFolder: (key, folderId) => {
+        folderClears.push({ key, folderId });
+        return { ok: true, code: BH_OK };
+      },
+      upsertTab: () => ({ ok: true, code: BH_OK }),
+      closeTab: () => ({ ok: true, code: BH_OK }),
+    };
+
+    const tab = new FakeElement("tab");
+    tab.label = "Notes";
+    tab.userContextId = 0;
+    tab.setAttribute("usercontextid", "0");
+    tab.linkedBrowser = { currentURI: { spec: "https://notes.example" } };
+
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      sessionStore: SessionStore,
+      generateKey: () => "fail-mv-key",
+    });
+
+    // 1. Missing addTab
+    const noAddTabRes = manager.moveTabToWorkspace(tab, 2, 1, { tabs: [tab] });
+    assert.deepEqual(noAddTabRes, { ok: false, tab, reopened: false });
+    assert.equal(folderClears.length, 0);
+
+    // 2. addTab returns null
+    const nullAddTabRes = manager.moveTabToWorkspace(tab, 2, 1, {
+      tabs: [tab],
+      addTab: () => null,
+    });
+    assert.deepEqual(nullAddTabRes, { ok: false, tab, reopened: false });
+    assert.equal(folderClears.length, 0);
+  });
+
   it("findEssentialAcrossWindows locates an open Essential in current or secondary browser window", () => {
     resetSharedReboundContainers();
     const tabValues = new WeakMap();
