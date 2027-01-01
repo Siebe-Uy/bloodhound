@@ -1,0 +1,398 @@
+namespace core.search
+
+priv const START_BONUS: i64 = 20
+priv const BOUNDARY_BONUS: i64 = 12
+priv const CONSECUTIVE_BONUS: i64 = 8
+priv const GAP_PENALTY: i64 = 1
+
+@derive(Copy, Eq, Show)
+pub enum SearchKind {
+    Tab
+    Workspace
+    Essential
+}
+
+@derive(Eq, Show)
+pub struct SearchHit {
+    pub kind: SearchKind
+    pub id_or_key: str
+    pub title: str
+    pub subtitle: str
+    pub score: i32
+}
+
+priv struct RankedHit {
+    hit: SearchHit
+    last_active_ms: u64
+}
+
+pub fn fuzzy_score(query: str, target: str) -> Option<i32> {
+    let q_chars = to_ascii_lower_chars(query)
+    score_lower_query(q_chars, target)
+}
+
+pub fn search_state(
+    state: core.state.CoreState,
+    query: str,
+    limit: u64,
+) -> Vec<SearchHit> {
+    if limit == 0 {
+        return []
+    }
+    let ranked: Vec<RankedHit> = []
+    if query.is_empty() {
+        for tab in state.tabs {
+            ranked.push(RankedHit {
+                hit: SearchHit {
+                    kind: SearchKind.Tab,
+                    id_or_key: tab.key.clone(),
+                    title: tab.title.clone(),
+                    subtitle: tab.url.clone(),
+                    score: 0,
+                },
+                last_active_ms: tab.last_active_ms,
+            })
+        }
+        return finalize_hits(mut ranked, limit)
+    }
+
+    let q_chars = to_ascii_lower_chars(query)
+    let tab_active_by_key: std.Map<str, u64> = std.Map.new<str, u64>()
+    for tab in state.tabs {
+        tab_active_by_key.insert(tab.key.clone(), tab.last_active_ms)
+        if best_pair_score(q_chars, tab.title, tab.url) is .Some(score) {
+            ranked.push(RankedHit {
+                hit: SearchHit {
+                    kind: SearchKind.Tab,
+                    id_or_key: tab.key.clone(),
+                    title: tab.title.clone(),
+                    subtitle: tab.url.clone(),
+                    score,
+                },
+                last_active_ms: tab.last_active_ms,
+            })
+        }
+    }
+    for ws in state.workspaces {
+        if score_lower_query(q_chars, ws.name) is .Some(score) {
+            ranked.push(RankedHit {
+                hit: SearchHit {
+                    kind: SearchKind.Workspace,
+                    id_or_key: "${ws.id}",
+                    title: ws.name.clone(),
+                    subtitle: "",
+                    score,
+                },
+                last_active_ms: 0,
+            })
+        }
+    }
+    for essential in state.essentials {
+        if best_pair_score(q_chars, essential.title, essential.url) is .Some(score) {
+            let last_active = tab_active_by_key.get_cloned(essential.key) ?? 0
+            ranked.push(RankedHit {
+                hit: SearchHit {
+                    kind: SearchKind.Essential,
+                    id_or_key: essential.key.clone(),
+                    title: essential.title.clone(),
+                    subtitle: essential.url.clone(),
+                    score,
+                },
+                last_active_ms: last_active,
+            })
+        }
+    }
+    finalize_hits(mut ranked, limit)
+}
+
+priv fn finalize_hits(mut ranked: Vec<RankedHit>, limit: u64) -> Vec<SearchHit> {
+    std.slice.sort_by(mut ranked) { a, b =>
+        if a.hit.score > b.hit.score {
+            std.Ordering.Less
+        } else if a.hit.score < b.hit.score {
+            std.Ordering.Greater
+        } else if a.last_active_ms > b.last_active_ms {
+            std.Ordering.Less
+        } else if a.last_active_ms < b.last_active_ms {
+            std.Ordering.Greater
+        } else {
+            let key_ord = compare_str(a.hit.id_or_key, b.hit.id_or_key)
+            if key_ord == std.Ordering.Equal {
+                compare_u64(kind_rank(a.hit.kind), kind_rank(b.hit.kind))
+            } else {
+                key_ord
+            }
+        }
+    }
+    let out_len = if ranked.len() < limit { ranked.len() } else { limit }
+    let out: Vec<SearchHit> = Vec.with_capacity<SearchHit>(out_len)
+    for i in 0..out_len {
+        let hit = ranked[i].hit
+        out.push(SearchHit {
+            kind: hit.kind,
+            id_or_key: hit.id_or_key.clone(),
+            title: hit.title.clone(),
+            subtitle: hit.subtitle.clone(),
+            score: hit.score,
+        })
+    }
+    out
+}
+
+priv fn to_ascii_lower_chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(s.len())
+    for c: u32 in s.chars() {
+        out.push(ascii_lower_cp(c))
+    }
+    out
+}
+
+priv fn ascii_lower_cp(cp: u32) -> u32 {
+    if cp >= 65 && cp <= 90 {
+        cp + 32
+    } else {
+        cp
+    }
+}
+
+priv fn is_word_boundary(prev_cp: u32) -> bool {
+    prev_cp == 32 || prev_cp == 47 || prev_cp == 45 || prev_cp == 95
+}
+
+priv fn score_lower_query(q_chars: Vec<u32>, target: str) -> Option<i32> {
+    let q_len = q_chars.len()
+    if q_len == 0 {
+        return .Some(0)
+    }
+    let qi: u64 = 0
+    let ti: u64 = 0
+    let prev_cp: u32 = 0
+    let prev_match: Option<u64> = .None
+    let score: i64 = 0
+
+    for raw_cp: u32 in target.chars() {
+        let cp = ascii_lower_cp(raw_cp)
+        if cp == q_chars[qi] {
+            if ti == 0 {
+                score += START_BONUS
+            } else if is_word_boundary(prev_cp) {
+                score += BOUNDARY_BONUS
+            }
+            if prev_match is .Some(prev_idx) {
+                if ti == prev_idx + 1 {
+                    score += CONSECUTIVE_BONUS
+                } else {
+                    let gap = (ti - prev_idx - 1).to_i64()
+                    score -= gap * GAP_PENALTY
+                }
+            }
+            prev_match = .Some(ti)
+            qi += 1
+            if qi == q_len {
+                return .Some(clamp_i32(score))
+            }
+        }
+        prev_cp = cp
+        ti += 1
+    }
+    .None
+}
+
+priv fn best_pair_score(q_chars: Vec<u32>, primary: str, secondary: str) -> Option<i32> {
+    let first = score_lower_query(q_chars, primary)
+    let second = score_lower_query(q_chars, secondary)
+    if first is .Some(a) {
+        if second is .Some(b) {
+            return .Some(if a >= b { a } else { b })
+        }
+        return .Some(a)
+    }
+    second
+}
+
+priv fn clamp_i32(value: i64) -> i32 {
+    if value > std.i32.MAX.to_i64() {
+        std.i32.MAX
+    } else if value < std.i32.MIN.to_i64() {
+        std.i32.MIN
+    } else {
+        value.to_i32()
+    }
+}
+
+priv fn kind_rank(kind: SearchKind) -> u64 {
+    match kind {
+        .Tab => 0
+        .Workspace => 1
+        .Essential => 2
+    }
+}
+
+priv fn compare_str(a: str, b: str) -> std.Ordering {
+    if a < b {
+        std.Ordering.Less
+    } else if a > b {
+        std.Ordering.Greater
+    } else {
+        std.Ordering.Equal
+    }
+}
+
+priv fn compare_u64(a: u64, b: u64) -> std.Ordering {
+    if a < b {
+        std.Ordering.Less
+    } else if a > b {
+        std.Ordering.Greater
+    } else {
+        std.Ordering.Equal
+    }
+}
+
+priv fn make_test_state() -> core.state.CoreState {
+    let state = core.state.CoreState.new()
+    let ws_personal = state.default_workspace_id
+    let ws_work = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    assert (try state.register_tab(
+        1,
+        ws_personal,
+        "tab-git",
+        "GitHub — Blood",
+        "https://github.com/anomalyco/blood",
+        300,
+    )).is_ok()
+    assert (try state.register_tab(
+        1,
+        ws_personal,
+        "tab-going",
+        "Going into town",
+        "https://notes.example/trip",
+        200,
+    )).is_ok()
+    assert (try state.register_tab(
+        1,
+        ws_work,
+        "tab-wrk-url",
+        "Sprint Board",
+        "https://wrk.example.com/board",
+        400,
+    )).is_ok()
+    assert (try state.register_tab(
+        2,
+        ws_work,
+        "tab-docs",
+        "API Reference",
+        "https://docs.example.com/reference",
+        100,
+    )).is_ok()
+    let _ = state.add_essential("ess-wrk", "WRK Mail", "https://mail.example.com", 2)
+    state
+}
+
+priv fn find_hit(hits: Vec<SearchHit>, kind: SearchKind, id_or_key: str) -> Option<SearchHit> {
+    for hit in hits {
+        if hit.kind == kind && hit.id_or_key == id_or_key {
+            return .Some(SearchHit {
+                kind: hit.kind,
+                id_or_key: hit.id_or_key.clone(),
+                title: hit.title.clone(),
+                subtitle: hit.subtitle.clone(),
+                score: hit.score,
+            })
+        }
+    }
+    .None
+}
+
+test "exact prefix outranks scattered subsequence" {
+    let .Some(prefix_score) = fuzzy_score("git", "GitHub — Blood") else {
+        assert false
+        return
+    }
+    let .Some(scattered_score) = fuzzy_score("git", "Going into town") else {
+        assert false
+        return
+    }
+    assert prefix_score > scattered_score
+
+    let state = make_test_state()
+    let hits = search_state(state, "git", 10)
+    assert hits.len() >= 2
+    assert hits[0].kind == SearchKind.Tab
+    assert hits[0].id_or_key == "tab-git"
+    assert hits[0].title == "GitHub — Blood"
+    assert hits[0].score == prefix_score
+    assert hits[1].id_or_key == "tab-going"
+    assert hits[1].score == scattered_score
+    assert prefix_score == 36
+    assert scattered_score == 14
+    assert search_state(state, "git", 1).len() == 1
+    assert search_state(state, "git", 0).is_empty()
+}
+
+test "equal scores tie-break by last_active_ms descending" {
+    let state = core.state.CoreState.new()
+    let ws = state.default_workspace_id
+    assert (try state.register_tab(1, ws, "older", "Docs", "https://a.example", 100)).is_ok()
+    assert (try state.register_tab(1, ws, "newer", "Docs", "https://b.example", 500)).is_ok()
+
+    let hits = search_state(state, "doc", 10)
+    assert hits.len() == 2
+    assert hits[0].id_or_key == "newer"
+    assert hits[1].id_or_key == "older"
+    assert hits[0].score == hits[1].score
+}
+
+test "case-insensitive matching across tabs, workspaces, and essentials" {
+    let state = make_test_state()
+    let hits = search_state(state, "wRk", 10)
+    assert find_hit(hits, SearchKind.Workspace, "2").is_some()
+    assert find_hit(hits, SearchKind.Tab, "tab-wrk-url").is_some()
+    assert find_hit(hits, SearchKind.Essential, "ess-wrk").is_some()
+}
+
+test "empty query returns most recently active tabs up to limit" {
+    let state = make_test_state()
+    let hits = search_state(state, "", 2)
+    assert hits.len() == 2
+    assert hits[0].kind == SearchKind.Tab
+    assert hits[0].id_or_key == "tab-wrk-url"
+    assert hits[1].kind == SearchKind.Tab
+    assert hits[1].id_or_key == "tab-git"
+
+    let zero_hits = search_state(state, "", 0)
+    assert zero_hits.is_empty()
+}
+
+test "non-matching query returns empty list" {
+    let state = make_test_state()
+    assert fuzzy_score("zzzzzz", "GitHub — Blood").is_none()
+    let hits = search_state(state, "zzzzzz", 10)
+    assert hits.is_empty()
+}
+
+test "word boundary and unicode codepoints are scored safely" {
+    let .Some(boundary_score) = fuzzy_score("doc", "my-doc") else {
+        assert false
+        return
+    }
+    let .Some(mid_score) = fuzzy_score("doc", "xdoc") else {
+        assert false
+        return
+    }
+    assert boundary_score > mid_score
+    assert boundary_score == 28
+    assert mid_score == 16
+    assert fuzzy_score("doc", "my doc") == .Some(28)
+    assert fuzzy_score("doc", "my/doc") == .Some(28)
+    assert fuzzy_score("doc", "my_doc") == .Some(28)
+
+    // Multi-byte UTF-8 scalars sharing leading byte 0xC3 must not cross-match
+    assert fuzzy_score("é", "è").is_none()
+    assert fuzzy_score("é", "café").is_some()
+    assert fuzzy_score("🚀", "Launch 🚀 Notes").is_some()
+    assert fuzzy_score("🚀", "Launch Notes").is_none()
+    assert fuzzy_score("CAF", "cafÉ").is_some()
+    assert fuzzy_score("", "anything").is_some()
+    assert fuzzy_score("abc", "ab").is_none()
+}
