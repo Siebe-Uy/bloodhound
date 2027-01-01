@@ -1,0 +1,756 @@
+namespace core.state
+
+pub struct CoreState {
+    pub workspaces: Vec<core.model.Workspace>
+    pub tabs: Vec<core.model.TabEntry>
+    pub essentials: Vec<core.model.Essential>
+    pub splits: Vec<core.model.SplitGroup>
+    pub active_workspaces: Vec<core.model.WindowWorkspace>
+    pub default_workspace_id: u64
+    priv next_workspace_id: u64
+    priv next_essential_id: u64
+    priv next_split_id: u64
+}
+
+pub fn CoreState.new() -> CoreState {
+    let workspaces: Vec<core.model.Workspace> = [
+        core.model.Workspace {
+            id: core.model.DEFAULT_WORKSPACE_ID,
+            name: "Personal",
+            icon: "",
+            color: "",
+            user_context_id: 0,
+        }
+    ]
+    CoreState {
+        workspaces,
+        tabs: [],
+        essentials: [],
+        splits: [],
+        active_workspaces: [],
+        default_workspace_id: core.model.DEFAULT_WORKSPACE_ID,
+        next_workspace_id: core.model.DEFAULT_WORKSPACE_ID + 1,
+        next_essential_id: 1,
+        next_split_id: 1,
+    }
+}
+
+pub fn CoreState.create_workspace(
+    mut s: CoreState,
+    name: str,
+    icon: str,
+    color: str,
+    user_context_id: u32,
+) -> u64 {
+    let id = s.next_workspace_id
+    s.next_workspace_id += 1
+    s.workspaces.push(core.model.Workspace {
+        id,
+        name: name.clone(),
+        icon: icon.clone(),
+        color: color.clone(),
+        user_context_id,
+    })
+    id
+}
+
+pub fn CoreState.delete_workspace(
+    mut s: CoreState,
+    id: u64,
+) fails { core.model.StateError } {
+    let found = find_workspace_index(s.workspaces, id)
+    let .Some(idx) = found else {
+        fail .NotFound
+    }
+    if s.workspaces.len() <= 1 {
+        fail .CannotDeleteLastWorkspace
+    }
+    let _ = s.workspaces.try_remove(idx)
+    if s.default_workspace_id == id {
+        s.default_workspace_id = s.workspaces[0].id
+    }
+    let fallback_id = s.default_workspace_id
+    for tab in mut s.tabs {
+        if tab.workspace_id == id {
+            tab.workspace_id = fallback_id
+        }
+    }
+    for split in mut s.splits {
+        if split.workspace_id == id {
+            split.workspace_id = fallback_id
+        }
+    }
+    for active in mut s.active_workspaces {
+        if active.workspace_id == id {
+            active.workspace_id = fallback_id
+        }
+    }
+}
+
+pub fn CoreState.register_tab(
+    mut s: CoreState,
+    window_id: u64,
+    workspace_id: u64,
+    key: str,
+    title: str,
+    url: str,
+    now_ms: u64,
+) fails { core.model.StateError } {
+    if find_workspace_index(s.workspaces, workspace_id).is_none() {
+        fail .NotFound
+    }
+    if find_tab_index(s.tabs, key).is_some() {
+        fail .DuplicateTab
+    }
+    let is_essential = find_essential_index(s.essentials, key).is_some()
+    s.tabs.push(core.model.TabEntry {
+        key: key.clone(),
+        window_id,
+        workspace_id,
+        title: title.clone(),
+        url: url.clone(),
+        last_active_ms: now_ms,
+        flags: core.model.TabFlags {
+            essential: is_essential,
+        },
+    })
+}
+
+pub fn CoreState.reconcile_restored_tab(
+    mut s: CoreState,
+    window_id: u64,
+    key: str,
+    maybe_workspace_id: Option<u64>,
+    maybe_user_context_id: Option<u32>,
+    title: str,
+    url: str,
+    now_ms: u64,
+) -> u64 {
+    let _ = maybe_user_context_id
+    let target_ws = match maybe_workspace_id {
+        .Some(ws_id) => if find_workspace_index(s.workspaces, ws_id).is_some() {
+            ws_id
+        } else {
+            s.default_workspace_id
+        }
+        .None => s.default_workspace_id
+    }
+    if find_tab_index(s.tabs, key).is_some() {
+        for tab in mut s.tabs {
+            if tab.key == key {
+                tab.window_id = window_id
+                tab.workspace_id = target_ws
+                tab.title = title.clone()
+                tab.url = url.clone()
+                tab.last_active_ms = now_ms
+            }
+        }
+        return target_ws
+    }
+    let is_essential = find_essential_index(s.essentials, key).is_some()
+    s.tabs.push(core.model.TabEntry {
+        key: key.clone(),
+        window_id,
+        workspace_id: target_ws,
+        title: title.clone(),
+        url: url.clone(),
+        last_active_ms: now_ms,
+        flags: core.model.TabFlags {
+            essential: is_essential,
+        },
+    })
+    target_ws
+}
+
+pub fn CoreState.switch_workspace(
+    mut s: CoreState,
+    window_id: u64,
+    workspace_id: u64,
+) -> Vec<str> fails { core.model.StateError } {
+    if find_workspace_index(s.workspaces, workspace_id).is_none() {
+        fail .NotFound
+    }
+    let updated = false
+    for active in mut s.active_workspaces {
+        if active.window_id == window_id {
+            active.workspace_id = workspace_id
+            updated = true
+        }
+    }
+    if !updated {
+        s.active_workspaces.push(core.model.WindowWorkspace {
+            window_id,
+            workspace_id,
+        })
+    }
+    let visible: Vec<str> = []
+    for tab in s.tabs {
+        if tab.window_id == window_id && tab.workspace_id == workspace_id {
+            visible.push(tab.key.clone())
+        }
+    }
+    visible
+}
+
+pub fn CoreState.add_essential(
+    mut s: CoreState,
+    key: str,
+    title: str,
+    url: str,
+    user_context_id: u32,
+) -> u64 {
+    if find_essential_index(s.essentials, key).is_some() {
+        let existing_id: u64 = 0
+        for essential in mut s.essentials {
+            if essential.key == key {
+                essential.title = title.clone()
+                essential.url = url.clone()
+                essential.user_context_id = user_context_id
+                existing_id = essential.id
+            }
+        }
+        set_tab_essential_flag(mut s.tabs, key, true)
+        return existing_id
+    }
+    let id = s.next_essential_id
+    s.next_essential_id += 1
+    s.essentials.push(core.model.Essential {
+        id,
+        key: key.clone(),
+        title: title.clone(),
+        url: url.clone(),
+        user_context_id,
+    })
+    set_tab_essential_flag(mut s.tabs, key, true)
+    id
+}
+
+pub fn CoreState.remove_essential(mut s: CoreState, key: str) -> bool {
+    let .Some(idx) = find_essential_index(s.essentials, key) else {
+        return false
+    }
+    let _ = s.essentials.try_remove(idx)
+    set_tab_essential_flag(mut s.tabs, key, false)
+    true
+}
+
+pub fn CoreState.pin_tab(
+    mut s: CoreState,
+    key: str,
+    pinned: bool,
+) fails { core.model.StateError } {
+    if find_tab_index(s.tabs, key).is_none() {
+        fail .NotFound
+    }
+    for tab in mut s.tabs {
+        if tab.key == key {
+            tab.flags.pinned = pinned
+        }
+    }
+}
+
+pub fn CoreState.create_split(
+    mut s: CoreState,
+    window_id: u64,
+    workspace_id: u64,
+    tab_keys: Vec<str>,
+) -> u64 fails { core.model.StateError } {
+    if find_workspace_index(s.workspaces, workspace_id).is_none() {
+        fail .NotFound
+    }
+    let count = tab_keys.len()
+    if count > core.model.MAX_SPLIT_PANES {
+        fail .SplitPaneLimitExceeded
+    }
+    if count < 2 {
+        fail .InvalidRatio
+    }
+    for i in 0..count {
+        let key = tab_keys[i]
+        for j in (i + 1)..count {
+            if tab_keys[j] == key {
+                fail .DuplicateTab
+            }
+        }
+        if find_tab_index(s.tabs, key).is_none() {
+            fail .NotFound
+        }
+        if tab_in_any_split(s.splits, key) {
+            fail .DuplicateTab
+        }
+    }
+    let id = s.next_split_id
+    s.next_split_id += 1
+    let owned_keys: Vec<str> = Vec.with_capacity<str>(count)
+    for key in tab_keys {
+        owned_keys.push(key.clone())
+    }
+    s.splits.push(core.model.SplitGroup {
+        id,
+        window_id,
+        workspace_id,
+        tab_keys: owned_keys,
+        ratios: equal_ratios(count),
+    })
+    id
+}
+
+pub fn CoreState.add_split_pane(
+    mut s: CoreState,
+    split_id: u64,
+    tab_key: str,
+) fails { core.model.StateError } {
+    let .Some(idx) = find_split_index(s.splits, split_id) else {
+        fail .NotFound
+    }
+    if s.splits[idx].tab_keys.contains(tab_key) {
+        fail .DuplicateTab
+    }
+    if s.splits[idx].tab_keys.len() >= core.model.MAX_SPLIT_PANES {
+        fail .SplitPaneLimitExceeded
+    }
+    if find_tab_index(s.tabs, tab_key).is_none() {
+        fail .NotFound
+    }
+    if tab_in_any_split(s.splits, tab_key) {
+        fail .DuplicateTab
+    }
+    for split in mut s.splits {
+        if split.id == split_id {
+            split.tab_keys.push(tab_key.clone())
+            split.ratios = equal_ratios(split.tab_keys.len())
+        }
+    }
+}
+
+pub fn CoreState.remove_split_pane(
+    mut s: CoreState,
+    split_id: u64,
+    tab_key: str,
+) -> bool fails { core.model.StateError } {
+    let .Some(idx) = find_split_index(s.splits, split_id) else {
+        fail .NotFound
+    }
+    let dissolve = false
+    let found_pane = false
+    let normalized: Vec<f64> = []
+    for split in mut s.splits {
+        if split.id == split_id {
+            if find_key_index(split.tab_keys, tab_key) is .Some(pane_idx) {
+                found_pane = true
+                let _ = split.tab_keys.try_remove(pane_idx)
+                let _ = split.ratios.try_remove(pane_idx)
+                if split.tab_keys.len() < 2 {
+                    dissolve = true
+                } else {
+                    normalized = normalize_ratios(split.ratios)?
+                    split.ratios = normalized
+                }
+            }
+        }
+    }
+    if !found_pane {
+        fail .NotFound
+    }
+    if dissolve {
+        let _ = s.splits.try_remove(idx)
+        return true
+    }
+    false
+}
+
+pub fn CoreState.resize_split(
+    mut s: CoreState,
+    split_id: u64,
+    ratios: Vec<f64>,
+) fails { core.model.StateError } {
+    let .Some(idx) = find_split_index(s.splits, split_id) else {
+        fail .NotFound
+    }
+    if ratios.len() != s.splits[idx].tab_keys.len() {
+        fail .InvalidRatio
+    }
+    let normalized = normalize_ratios(ratios)?
+    for split in mut s.splits {
+        if split.id == split_id {
+            split.ratios = normalized.clone()
+        }
+    }
+}
+
+priv fn find_workspace_index(workspaces: Vec<core.model.Workspace>, id: u64) -> Option<u64> {
+    for i in 0..workspaces.len() {
+        if workspaces[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_tab_index(tabs: Vec<core.model.TabEntry>, key: str) -> Option<u64> {
+    for i in 0..tabs.len() {
+        if tabs[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_essential_index(essentials: Vec<core.model.Essential>, key: str) -> Option<u64> {
+    for i in 0..essentials.len() {
+        if essentials[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_split_index(splits: Vec<core.model.SplitGroup>, id: u64) -> Option<u64> {
+    for i in 0..splits.len() {
+        if splits[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_key_index(keys: Vec<str>, target: str) -> Option<u64> {
+    for i in 0..keys.len() {
+        if keys[i] == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn tab_in_any_split(splits: Vec<core.model.SplitGroup>, key: str) -> bool {
+    for split in splits {
+        if split.tab_keys.contains(key) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn set_tab_essential_flag(mut tabs: Vec<core.model.TabEntry>, key: str, value: bool) {
+    for tab in mut tabs {
+        if tab.key == key {
+            tab.flags.essential = value
+        }
+    }
+}
+
+priv fn equal_ratios(n: u64) -> Vec<f64> {
+    let share = 1.0 / n.to_f64()
+    Vec.filled(n, share)
+}
+
+priv fn normalize_ratios(ratios: Vec<f64>) -> Vec<f64> fails { core.model.StateError } {
+    let n = ratios.len()
+    if n == 0 {
+        fail .InvalidRatio
+    }
+    let total: f64 = 0.0
+    for r in ratios {
+        if !std.f64.is_finite(r) || r <= 0.0 {
+            fail .InvalidRatio
+        }
+        total += r
+    }
+    if !std.f64.is_finite(total) || total <= 0.0 {
+        fail .InvalidRatio
+    }
+    let min_ratio = core.model.MIN_PANE_RATIO
+    if n.to_f64() * min_ratio > 1.0 {
+        fail .InvalidRatio
+    }
+    let base: Vec<f64> = Vec.with_capacity<f64>(n)
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    let clamped: Vec<bool> = Vec.filled(n, false)
+    for r in ratios {
+        let frac = r / total
+        base.push(frac)
+        out.push(frac)
+    }
+    loop {
+        let clamped_count: u64 = 0
+        let free_sum: f64 = 0.0
+        for i in 0..n {
+            if clamped[i] {
+                clamped_count += 1
+            } else {
+                free_sum += base[i]
+            }
+        }
+        let remaining = 1.0 - clamped_count.to_f64() * min_ratio
+        if remaining <= 0.0 || free_sum <= 0.0 {
+            break
+        }
+        let scale = remaining / free_sum
+        let changed = false
+        for i in 0..n {
+            if !clamped[i] {
+                let scaled = base[i] * scale
+                if scaled < min_ratio {
+                    out[i] = min_ratio
+                    clamped[i] = true
+                    changed = true
+                } else {
+                    out[i] = scaled
+                }
+            }
+        }
+        if !changed {
+            break
+        }
+    }
+    out
+}
+
+test "default workspace and container creation" {
+    let state = CoreState.new()
+    assert state.workspaces.len() == 1
+    assert state.workspaces[0].id == 1
+    assert state.workspaces[0].name == "Personal"
+    assert state.workspaces[0].user_context_id == 0
+
+    let work_id = state.create_workspace("Work", "briefcase", "blue", 2)
+    assert work_id != 1
+    assert state.workspaces.len() == 2
+    assert state.workspaces[1].id == work_id
+    assert state.workspaces[1].name == "Work"
+    assert state.workspaces[1].icon == "briefcase"
+    assert state.workspaces[1].color == "blue"
+    assert state.workspaces[1].user_context_id == 2
+
+    let single = CoreState.new()
+    let del_err = try single.delete_workspace(1)
+    assert is_state_error(del_err, .CannotDeleteLastWorkspace)
+}
+
+test "multi-window workspace filtering keeps tabs per window" {
+    let state = CoreState.new()
+    let ws_a = state.default_workspace_id
+    let ws_b = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    assert (try state.register_tab(1, ws_a, "w1a", "Personal W1", "https://a.example", 100)).is_ok()
+    assert (try state.register_tab(1, ws_b, "w1b1", "Work W1 One", "https://b1.example", 101)).is_ok()
+    assert (try state.register_tab(1, ws_b, "w1b2", "Work W1 Two", "https://b2.example", 102)).is_ok()
+    assert (try state.register_tab(2, ws_a, "w2a", "Personal W2", "https://a2.example", 103)).is_ok()
+    assert (try state.register_tab(2, ws_b, "w2b", "Work W2", "https://b3.example", 104)).is_ok()
+
+    let win1_b = unwrap_keys(try state.switch_workspace(1, ws_b))
+    assert win1_b.len() == 2
+    assert win1_b[0] == "w1b1"
+    assert win1_b[1] == "w1b2"
+
+    let win2_a = unwrap_keys(try state.switch_workspace(2, ws_a))
+    assert win2_a.len() == 1
+    assert win2_a[0] == "w2a"
+
+    let win1_b_again = unwrap_keys(try state.switch_workspace(1, ws_b))
+    assert win1_b_again.len() == 2
+    assert win1_b_again[0] == "w1b1"
+    assert win1_b_again[1] == "w1b2"
+}
+
+test "reconcile_restored_tab attaches orphaned workspace to default" {
+    let state = CoreState.new()
+    let ws_b = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    let attached = state.reconcile_restored_tab(
+        1,
+        "orphan-1",
+        .Some(999),
+        .Some(2),
+        "Orphaned",
+        "https://orphan.example",
+        500,
+    )
+    assert attached == 1
+
+    let kept = state.reconcile_restored_tab(
+        1,
+        "valid-1",
+        .Some(ws_b),
+        .None,
+        "Valid",
+        "https://valid.example",
+        501,
+    )
+    assert kept == ws_b
+
+    let none_ws = state.reconcile_restored_tab(
+        1,
+        "none-1",
+        .None,
+        .None,
+        "No WS",
+        "https://none.example",
+        502,
+    )
+    assert none_ws == 1
+
+    let visible = unwrap_keys(try state.switch_workspace(1, 1))
+    assert visible.len() == 2
+    assert visible[0] == "orphan-1"
+    assert visible[1] == "none-1"
+}
+
+test "split view enforces 4-pane cap and dissolves at 1 pane" {
+    let state = CoreState.new()
+    let ws = state.default_workspace_id
+    assert (try state.register_tab(1, ws, "t1", "Tab 1", "https://1.example", 10)).is_ok()
+    assert (try state.register_tab(1, ws, "t2", "Tab 2", "https://2.example", 11)).is_ok()
+    assert (try state.register_tab(1, ws, "t3", "Tab 3", "https://3.example", 12)).is_ok()
+    assert (try state.register_tab(1, ws, "t4", "Tab 4", "https://4.example", 13)).is_ok()
+    assert (try state.register_tab(1, ws, "t5", "Tab 5", "https://5.example", 14)).is_ok()
+
+    let split_res = try state.create_split(1, ws, ["t1", "t2"])
+    let .Ok(split_id) = split_res else {
+        assert false
+        return
+    }
+    assert split_id > 0
+    assert state.splits[0].ratios.len() == 2
+    assert abs_diff(state.splits[0].ratios[0], 0.5) < 0.000000001
+    assert abs_diff(state.splits[0].ratios[1], 0.5) < 0.000000001
+
+    assert (try state.add_split_pane(split_id, "t3")).is_ok()
+    assert (try state.add_split_pane(split_id, "t4")).is_ok()
+    assert state.splits[0].tab_keys.len() == 4
+    assert state.splits[0].ratios.len() == 4
+    for r in state.splits[0].ratios {
+        assert abs_diff(r, 0.25) < 0.000000001
+    }
+
+    assert is_state_error(try state.add_split_pane(split_id, "t5"), .SplitPaneLimitExceeded)
+    assert is_state_error(try state.resize_split(split_id, [-0.2, 0.4, 0.4, 0.4]), .InvalidRatio)
+    assert is_state_error(try state.resize_split(split_id, [0.0, 0.4, 0.3, 0.3]), .InvalidRatio)
+    assert is_state_error(try state.resize_split(split_id, [0.5, 0.5]), .InvalidRatio)
+    assert is_state_error(try state.resize_split(split_id, [std.f64.NAN, 0.3, 0.3, 0.4]), .InvalidRatio)
+    assert is_state_error(try state.resize_split(split_id, [std.f64.INFINITY, 0.3, 0.3, 0.4]), .InvalidRatio)
+
+    assert (try state.resize_split(split_id, [0.02, 0.98, 0.5, 0.5])).is_ok()
+    assert_ratios_valid(state.splits[0].ratios)
+
+    let .Ok(d1) = (try state.remove_split_pane(split_id, "t4")) else {
+        assert false
+        return
+    }
+    assert !d1
+    assert state.splits.len() == 1
+    assert state.splits[0].tab_keys.len() == 3
+    assert_ratios_valid(state.splits[0].ratios)
+
+    let .Ok(d2) = (try state.remove_split_pane(split_id, "t3")) else {
+        assert false
+        return
+    }
+    assert !d2
+    assert state.splits.len() == 1
+    assert state.splits[0].tab_keys.len() == 2
+    assert_ratios_valid(state.splits[0].ratios)
+
+    let .Ok(d3) = (try state.remove_split_pane(split_id, "t2")) else {
+        assert false
+        return
+    }
+    assert d3
+    assert state.splits.len() == 0
+}
+
+test "delete workspace reassigns tabs splits and active window" {
+    let state = CoreState.new()
+    let ws_b = state.create_workspace("Work", "briefcase", "blue", 2)
+    assert (try state.register_tab(1, ws_b, "wb1", "One", "https://1.example", 1)).is_ok()
+    assert (try state.register_tab(1, ws_b, "wb2", "Two", "https://2.example", 2)).is_ok()
+    assert (try state.create_split(1, ws_b, ["wb1", "wb2"])).is_ok()
+    assert (try state.switch_workspace(1, ws_b)).is_ok()
+    assert (try state.delete_workspace(ws_b)).is_ok()
+    assert state.workspaces.len() == 1
+    assert state.tabs[0].workspace_id == 1
+    assert state.tabs[1].workspace_id == 1
+    assert state.splits[0].workspace_id == 1
+    assert state.active_workspaces[0].workspace_id == 1
+}
+
+test "delete default workspace promotes remaining workspace" {
+    let state = CoreState.new()
+    let ws_b = state.create_workspace("Work", "briefcase", "blue", 2)
+    assert (try state.register_tab(1, 1, "p1", "Personal", "https://p.example", 1)).is_ok()
+    assert (try state.delete_workspace(1)).is_ok()
+    assert state.workspaces.len() == 1
+    assert state.default_workspace_id == ws_b
+    assert state.tabs[0].workspace_id == ws_b
+}
+
+test "essentials pin tab and duplicate guards" {
+    let state = CoreState.new()
+    assert (try state.register_tab(1, 1, "t1", "Mail", "https://mail.example", 10)).is_ok()
+    assert (try state.pin_tab("t1", true)).is_ok()
+    assert state.tabs[0].flags.pinned
+
+    let e1 = state.add_essential("t1", "Mail", "https://mail.example", 0)
+    let e2 = state.add_essential("t1", "Mail Updated", "https://mail.example/inbox", 0)
+    assert e1 == e2
+    assert state.essentials.len() == 1
+    assert state.essentials[0].title == "Mail Updated"
+    assert state.tabs[0].flags.essential
+
+    assert state.remove_essential("t1")
+    assert !state.remove_essential("t1")
+    assert !state.tabs[0].flags.essential
+
+    assert is_state_error(
+        try state.register_tab(1, 1, "t1", "Dup", "https://dup.example", 11),
+        .DuplicateTab,
+    )
+    assert is_state_error(
+        try state.register_tab(1, 999, "t2", "NoWS", "https://nows.example", 12),
+        .NotFound,
+    )
+    assert is_state_error(try state.pin_tab("missing", true), .NotFound)
+}
+
+test "core state satisfies storable bound" {
+    let state = CoreState.new()
+    let raw = std.hot.box_new(move state)
+    std.hot.box_drop<CoreState>(raw)
+    assert true
+}
+
+priv fn is_state_error<T>(res: Result<T, core.model.StateError>, expected: core.model.StateError) -> bool {
+    match res {
+        .Err(err) => err == expected
+        .Ok(_) => false
+    }
+}
+
+priv fn unwrap_keys(res: Result<Vec<str>, core.model.StateError>) -> Vec<str> {
+    match res {
+        .Ok(keys) => keys.clone()
+        .Err(_) => {
+            assert false
+            []
+        }
+    }
+}
+
+priv fn assert_ratios_valid(ratios: Vec<f64>) {
+    let sum: f64 = 0.0
+    for r in ratios {
+        assert r >= core.model.MIN_PANE_RATIO
+        sum += r
+    }
+    assert abs_diff(sum, 1.0) < 0.000000001
+}
+
+priv fn abs_diff(a: f64, b: f64) -> f64 {
+    let d = a - b
+    if d < 0.0 {
+        -d
+    } else {
+        d
+    }
+}
