@@ -7,6 +7,7 @@ import {
   BH_TAB_FLAGS,
   EXPECTED_ABI_VERSION,
   createBloodhoundBridge,
+  resolveSharedLibName,
 } from "../modules/BloodhoundBridge.sys.mjs";
 import {
   TAB_KEY_ATTR,
@@ -1722,5 +1723,12 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(sidebar.getAttribute("data-mode"), "expanded");
     assert.equal(sidebar.getAttribute("data-revealed"), "true");
     third.destroy();
+  });
+
+  it("resolveSharedLibName maps Darwin, Linux, and WINNT to platform library filenames", () => {
+    assert.equal(resolveSharedLibName("Darwin"), "libbloodhound.dylib");
+    assert.equal(resolveSharedLibName("Linux"), "libbloodhound.so");
+    assert.equal(resolveSharedLibName("WINNT"), "bloodhound.dll");
+    assert.equal(resolveSharedLibName("Unknown"), "libbloodhound.dylib");
   });
 });

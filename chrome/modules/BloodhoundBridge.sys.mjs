@@ -100,6 +100,16 @@ function resolveGeckoCtypes() {
   }
 }
 
+export function resolveSharedLibName(os) {
+  if (os === "Linux") {
+    return "libbloodhound.so";
+  }
+  if (os === "WINNT") {
+    return "bloodhound.dll";
+  }
+  return "libbloodhound.dylib";
+}
+
 function resolveDefaultDylibPath() {
   const Services = globalThis.Services;
   const Ci = globalThis.Ci;
@@ -109,7 +119,7 @@ function resolveDefaultDylibPath() {
   try {
     const exe = Services.dirsvc.get("XREExeF", Ci.nsIFile);
     const dylib = exe.parent.clone();
-    dylib.append("libbloodhound.dylib");
+    dylib.append(resolveSharedLibName(Services.appinfo?.OS));
     return dylib.path;
   } catch {
     return null;
