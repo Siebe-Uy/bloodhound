@@ -29,6 +29,7 @@ import {
   SIDEBAR_COMPACT_PREF,
   collectSidebarSections,
   createSidebarController,
+  isMacOSPlatform,
   mountSingleToolbarSlots,
   observeExtensionToolbarWidgets,
   wireWindowLifecycle,
@@ -1730,5 +1731,77 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(resolveSharedLibName("Linux"), "libbloodhound.so");
     assert.equal(resolveSharedLibName("WINNT"), "bloodhound.dll");
     assert.equal(resolveSharedLibName("Unknown"), "libbloodhound.dylib");
+  });
+
+  it("uses Ctrl shortcuts and Ctrl+Alt+S tooltip on Linux and Windows (isMac: false)", () => {
+    assert.equal(isMacOSPlatform({ os: "Darwin" }), true);
+    assert.equal(isMacOSPlatform({ os: "Linux" }), false);
+    assert.equal(isMacOSPlatform({ os: "WINNT" }), false);
+
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const compactBtn = new FakeElement("button", "bloodhound-compact-toggle");
+    const overlay = new FakeElement("div", "bloodhound-quick-switcher");
+    overlay.hidden = true;
+    const input = new FakeElement("input", "bloodhound-quick-switcher-input");
+    const results = new FakeElement("div", "bloodhound-quick-switcher-results");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-compact-toggle": compactBtn,
+      "bloodhound-quick-switcher": overlay,
+      "bloodhound-quick-switcher-input": input,
+      "bloodhound-quick-switcher-results": results,
+    });
+    const win = new FakeElement("window");
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      isMac: false,
+      bridge: { search: () => [] },
+    });
+    ctrl.init();
+
+    assert.equal(compactBtn.getAttribute("title"), "Compact mode (Ctrl+Alt+S)");
+
+    // Ctrl+K opens quick-switcher
+    win.dispatchEvent({
+      type: "keydown",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      code: "KeyK",
+      key: "k",
+    });
+    assert.equal(overlay.hidden, false);
+    ctrl.closeQuickSwitcher();
+
+    // Ctrl+T opens floating search
+    win.dispatchEvent({
+      type: "keydown",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      code: "KeyT",
+      key: "t",
+    });
+    assert.equal(overlay.hidden, false);
+    ctrl.closeQuickSwitcher();
+
+    // Ctrl+Alt+S toggles compact mode
+    win.dispatchEvent({
+      type: "keydown",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: true,
+      shiftKey: false,
+      code: "KeyS",
+      key: "s",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    assert.equal(compactBtn.getAttribute("title"), "Expand sidebar (Ctrl+Alt+S)");
+
+    ctrl.destroy();
   });
 });

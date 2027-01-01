@@ -236,6 +236,17 @@
   margin-inline-start: auto;
 }
 
+:root[data-os="linux"] #bloodhound-window-controls,
+:root[data-os="windows"] #bloodhound-window-controls {
+  flex-direction: row-reverse;
+}
+
+:root[data-os="linux"] #bloodhound-sidebar-actions,
+:root[data-os="windows"] #bloodhound-sidebar-actions {
+  margin-inline-start: 0;
+  margin-inline-end: auto;
+}
+
 .bloodhound-icon-button,
 .bloodhound-workspace-add {
   display: inline-flex;

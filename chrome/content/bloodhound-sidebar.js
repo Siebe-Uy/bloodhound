@@ -3,6 +3,18 @@
 
 export const SIDEBAR_COMPACT_PREF = "bloodhound.sidebar.compactMode";
 
+export function isMacOSPlatform(deps = {}) {
+  const os = deps.os ?? globalThis.Services?.appinfo?.OS ?? "";
+  if (os) {
+    return os === "Darwin";
+  }
+  const navPlatform = deps.platform ?? globalThis.navigator?.platform ?? "";
+  if (navPlatform) {
+    return /mac/i.test(navPlatform);
+  }
+  return true;
+}
+
 const SEARCH_LIMIT = 20;
 let quitObserverRegistered = false;
 
@@ -102,6 +114,8 @@ export function resolveNavigationInput(raw, { getSearchUrl } = {}) {
 export function createSidebarController(deps = {}) {
   const getDoc = () => deps.document ?? globalThis.document ?? null;
   const getWin = () => deps.window ?? globalThis.window ?? null;
+  const isMac = typeof deps.isMac === "boolean" ? deps.isMac : isMacOSPlatform();
+  const accelLabel = isMac ? "Cmd" : "Ctrl";
   const bridge = deps.bridge ?? null;
   const getBoolPref = deps.getBoolPref ?? defaultGetBoolPref;
   const setBoolPref = deps.setBoolPref ?? defaultSetBoolPref;
@@ -209,7 +223,7 @@ export function createSidebarController(deps = {}) {
       compactBtn.setAttribute?.("aria-pressed", String(isCompact));
       compactBtn.setAttribute?.(
         "title",
-        isCompact ? "Expand sidebar (Cmd+Alt+S)" : "Compact mode (Cmd+Alt+S)"
+        isCompact ? `Expand sidebar (${accelLabel}+Alt+S)` : `Compact mode (${accelLabel}+Alt+S)`
       );
       compactBtn.textContent = isCompact ? "◨" : "◧";
     }
@@ -723,8 +737,11 @@ export function createSidebarController(deps = {}) {
         "keydown",
         (evt) => {
           const key = String(evt.key ?? "").toLowerCase();
+          const hasAccel = isMac
+            ? Boolean(evt.metaKey && !evt.ctrlKey)
+            : Boolean(evt.ctrlKey && !evt.metaKey);
           const isKeyT = evt.code === "KeyT" || key === "t";
-          if (evt.metaKey && !evt.shiftKey && !evt.altKey && !evt.ctrlKey && isKeyT) {
+          if (hasAccel && !evt.shiftKey && !evt.altKey && isKeyT) {
             evt.preventDefault?.();
             evt.stopImmediatePropagation?.();
             if (quickOpen && quickMode === "newtab") {
@@ -734,7 +751,7 @@ export function createSidebarController(deps = {}) {
             }
             return;
           }
-          if (evt.metaKey && !evt.shiftKey && !evt.altKey && !evt.ctrlKey && key === "k") {
+          if (hasAccel && !evt.shiftKey && !evt.altKey && key === "k") {
             evt.preventDefault?.();
             if (quickOpen && quickMode === "switch") {
               controller.closeQuickSwitcher();
@@ -744,7 +761,7 @@ export function createSidebarController(deps = {}) {
             return;
           }
           const isKeyS = evt.code === "KeyS" || key === "s";
-          if (evt.metaKey && evt.altKey && !evt.ctrlKey && !evt.shiftKey && isKeyS) {
+          if (hasAccel && evt.altKey && !evt.shiftKey && isKeyS) {
             evt.preventDefault?.();
             if (mode === "compact") {
               controller.setMode("expanded");
@@ -1579,6 +1596,9 @@ function bootstrapInFirefox() {
   };
 
   const startAfterPaint = () => {
+    const rawOs = globalThis.Services?.appinfo?.OS ?? "";
+    const osTag = rawOs === "Linux" ? "linux" : rawOs === "WINNT" ? "windows" : "macos";
+    globalThis.document?.documentElement?.setAttribute?.("data-os", osTag);
     // Mount single-toolbar slots immediately so there is no layout flash,
     // then defer ctypes.open / FFI / workspace init to the next animation frame
     // so the browser's first paint is never blocked.
