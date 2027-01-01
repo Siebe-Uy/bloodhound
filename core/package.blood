@@ -4,11 +4,26 @@ Package {
     ffi: Ffi {
         symbols: [
             "bh_abi_version",
+            "bh_init",
+            "bh_destroy",
+            "bh_state_save",
+            "bh_workspace_create",
+            "bh_workspace_list_json",
+            "bh_workspace_switch_json",
+            "bh_tab_upsert",
+            "bh_tab_close",
+            "bh_essential_set",
+            "bh_split_mutate",
+            "bh_suspender_poll_json",
+            "bh_search_json",
+            "bh_str_free",
             "bh_macos_mem_pressure_level",
             "bh_macos_process_rss_bytes",
+            "bh_internal_dup_bytes",
+            "bh_internal_free",
         ]
         common: Link {
-            c_sources: ["csrc/macos_mem.c"]
+            c_sources: ["csrc/macos_mem.c", "csrc/ffi_alloc.c"]
         }
     }
 }

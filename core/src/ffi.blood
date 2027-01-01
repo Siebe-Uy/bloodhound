@@ -1,0 +1,733 @@
+namespace core.ffi
+
+pub const SNAPSHOT_FILENAME: str = "bloodhound-state.bin"
+
+pub const BH_OK: i32 = 0
+pub const BH_ERR_INVALID_HANDLE: i32 = -1
+pub const BH_ERR_NULL_PTR: i32 = -2
+pub const BH_ERR_INVALID_UTF8: i32 = -3
+pub const BH_ERR_NOT_FOUND: i32 = -4
+pub const BH_ERR_SPLIT_LIMIT: i32 = -5
+pub const BH_ERR_DUPLICATE_TAB: i32 = -6
+pub const BH_ERR_INVALID_RATIO: i32 = -7
+pub const BH_ERR_CANNOT_DELETE_LAST_WORKSPACE: i32 = -8
+pub const BH_ERR_INVALID_JSON: i32 = -9
+pub const BH_ERR_IO: i32 = -10
+pub const BH_ERR_CODEC: i32 = -11
+
+pub const FLAG_PINNED: u32 = 1
+pub const FLAG_ESSENTIAL: u32 = 2
+pub const FLAG_AUDIBLE: u32 = 4
+pub const FLAG_ACTIVE: u32 = 8
+pub const FLAG_EXEMPT: u32 = 16
+pub const FLAG_DISCARDED: u32 = 32
+
+extern service CAlloc {
+    fn dup_bytes(src: [u8]) -> Option<std.ffi.MutPtr<u8>> = "bh_internal_dup_bytes"
+    fn free_ptr(ptr: std.ffi.MutPtr<u8>) = "bh_internal_free"
+}
+
+struct Session {
+    state: core.state.CoreState
+    profile_dir: str
+}
+
+@export("bh_init")
+pub fn bh_init(profile_dir: Option<std.ffi.CStr>) -> u64 {
+    let .Ok(dir) = decode_c_str(profile_dir) else {
+        return 0
+    }
+    if dir.is_empty() {
+        return 0
+    }
+    let path = snapshot_path(dir)
+    let state = provide { std.sys.SystemFs } {
+        load_or_default(path)
+    }
+    let session = Session {
+        state,
+        profile_dir: dir,
+    }
+    match std.hot.try_box_new_shared(move session) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+@export("bh_destroy")
+pub fn bh_destroy(handle: u64) {
+    if handle == 0 {
+        return
+    }
+    let _ = std.hot.try_box_drop<Session>(handle)
+}
+
+@export("bh_state_save")
+pub fn bh_state_save(handle: u64) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let .Some(session) = std.hot.try_box_take<Session>(handle) else {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let path = snapshot_path(session.profile_dir)
+    let save_res = provide { std.sys.SystemFs } {
+        try core.codec.save_atomic(path, session.state)
+    }
+    let put_back = std.hot.try_box_put<Session>(handle, move session)
+    if put_back.is_some() {
+        return BH_ERR_INVALID_HANDLE
+    }
+    match save_res {
+        .Ok(_) => BH_OK
+        .Err(.Io(_)) => BH_ERR_IO
+        .Err(_) => BH_ERR_CODEC
+    }
+}
+
+@export("bh_workspace_create")
+pub fn bh_workspace_create(
+    handle: u64,
+    name: Option<std.ffi.CStr>,
+    icon: Option<std.ffi.CStr>,
+    color: Option<std.ffi.CStr>,
+    user_context_id: u32,
+    out_id: Option<std.ffi.MutPtr<u64>>,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let .Some(out_ptr) = out_id else {
+        return BH_ERR_NULL_PTR
+    }
+    let name_s = match decode_c_str(name) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let icon_s = match decode_c_str(icon) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let color_s = match decode_c_str(color) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let created = std.hot.try_with_box_mut<Session, u64>(handle) { mut session =>
+        session.state.create_workspace(name_s, icon_s, color_s, user_context_id)
+    }
+    let .Some(ws_id) = created else {
+        return BH_ERR_INVALID_HANDLE
+    }
+    provide { std.Unsafe } {
+        out_ptr.write(ws_id)
+    }
+    BH_OK
+}
+
+@export("bh_workspace_list_json")
+pub fn bh_workspace_list_json(handle: u64) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc } {
+    if handle == 0 {
+        return .None
+    }
+    let encoded = std.hot.try_with_box<Session, std.bytes.Bytes>(handle) { session =>
+        encode_workspaces_json(session.state.workspaces)
+    }
+    let .Some(bytes) = encoded else {
+        return .None
+    }
+    CAlloc.dup_bytes(bytes)
+}
+
+@export("bh_workspace_switch_json")
+pub fn bh_workspace_switch_json(
+    handle: u64,
+    window_id: u64,
+    workspace_id: u64,
+) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc } {
+    if handle == 0 {
+        return .None
+    }
+    let encoded = std.hot.try_with_box_mut<Session, Option<std.bytes.Bytes>>(handle) { mut session =>
+        match try session.state.switch_workspace(window_id, workspace_id) {
+            .Ok(tab_keys) => .Some(encode_switch_json(window_id, workspace_id, tab_keys))
+            .Err(_) => .None
+        }
+    }
+    let .Some(.Some(bytes)) = encoded else {
+        return .None
+    }
+    CAlloc.dup_bytes(bytes)
+}
+
+@export("bh_tab_upsert")
+pub fn bh_tab_upsert(
+    handle: u64,
+    window_id: u64,
+    workspace_id: u64,
+    user_context_id: u32,
+    key: Option<std.ffi.CStr>,
+    title: Option<std.ffi.CStr>,
+    url: Option<std.ffi.CStr>,
+    now_ms: u64,
+    flags_bitmask: u32,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let key_s = match decode_c_str(key) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let title_s = match decode_c_str(title) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let url_s = match decode_c_str(url) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        let maybe_ws: Option<u64> = if workspace_id == 0 { .None } else { .Some(workspace_id) }
+        let _ = session.state.reconcile_restored_tab(
+            window_id,
+            key_s,
+            maybe_ws,
+            .Some(user_context_id),
+            title_s,
+            url_s,
+            now_ms,
+        )
+        let is_ess = ((flags_bitmask & FLAG_ESSENTIAL) != 0)
+            || has_essential(session.state.essentials, key_s)
+        let flags = flags_from_bitmask(flags_bitmask, is_ess)
+        for tab in mut session.state.tabs {
+            if tab.key == key_s {
+                tab.flags = flags
+            }
+        }
+        BH_OK
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_tab_close")
+pub fn bh_tab_close(handle: u64, key: Option<std.ffi.CStr>) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let key_s = match decode_c_str(key) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        close_tab_in_state(mut session.state, key_s)
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_essential_set")
+pub fn bh_essential_set(
+    handle: u64,
+    key: Option<std.ffi.CStr>,
+    title: Option<std.ffi.CStr>,
+    url: Option<std.ffi.CStr>,
+    user_context_id: u32,
+    enabled: u32,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let key_s = match decode_c_str(key) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    if enabled == 0 {
+        let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+            let _ = session.state.remove_essential(key_s)
+            BH_OK
+        }
+        return res ?? BH_ERR_INVALID_HANDLE
+    }
+    let title_s = match decode_c_str(title) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let url_s = match decode_c_str(url) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        let _ = session.state.add_essential(key_s, title_s, url_s, user_context_id)
+        BH_OK
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_split_mutate")
+pub fn bh_split_mutate(
+    handle: u64,
+    window_id: u64,
+    workspace_id: u64,
+    op_json: Option<std.ffi.CStr>,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let json_s = match decode_c_str(op_json) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        apply_split_op(mut session.state, window_id, workspace_id, json_s)
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_suspender_poll_json")
+pub fn bh_suspender_poll_json(
+    handle: u64,
+    now_ms: u64,
+    normal_ms: u64,
+    warn_ms: u64,
+    critical_ms: u64,
+) -> Option<std.ffi.MutPtr<u8>> needs { core.suspender.NativeMemProbe, CAlloc } {
+    if handle == 0 {
+        return .None
+    }
+    let .Some(session) = std.hot.try_box_take<Session>(handle) else {
+        return .None
+    }
+    let cfg = core.suspender.SuspenderConfig {
+        normal_idle_ms: normal_ms,
+        warn_idle_ms: warn_ms,
+        critical_idle_ms: critical_ms,
+    }
+    let candidates = provide { core.suspender.MemProbe.MacOs } {
+        core.suspender.select_discard_candidates(session.state, cfg, now_ms)
+    }
+    let put_back = std.hot.try_box_put<Session>(handle, move session)
+    if put_back.is_some() {
+        return .None
+    }
+    let bytes = encode_string_array_json(candidates)
+    CAlloc.dup_bytes(bytes)
+}
+
+@export("bh_search_json")
+pub fn bh_search_json(
+    handle: u64,
+    query: Option<std.ffi.CStr>,
+    limit: u64,
+) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc } {
+    if handle == 0 {
+        return .None
+    }
+    let .Ok(query_s) = decode_c_str(query) else {
+        return .None
+    }
+    let encoded = std.hot.try_with_box<Session, std.bytes.Bytes>(handle) { session =>
+        let hits = core.search.search_state(session.state, query_s, limit)
+        encode_search_hits_json(hits)
+    }
+    let .Some(bytes) = encoded else {
+        return .None
+    }
+    CAlloc.dup_bytes(bytes)
+}
+
+@export("bh_str_free")
+pub fn bh_str_free(ptr: Option<std.ffi.MutPtr<u8>>) needs { CAlloc } {
+    if ptr is .Some(p) {
+        if !p.is_null() {
+            CAlloc.free_ptr(p)
+        }
+    }
+}
+
+priv fn snapshot_path(profile_dir: str) -> str {
+    std.path.join(profile_dir, SNAPSHOT_FILENAME)
+}
+
+priv fn load_or_default(path: str) -> core.state.CoreState needs { std.sys.Fs } {
+    match try core.codec.load_snapshot(path) {
+        .Ok(loaded) => loaded
+        .Err(_) => core.state.CoreState.new()
+    }
+}
+
+priv fn decode_c_str(opt: Option<std.ffi.CStr>) -> Result<str, i32> {
+    let .Some(c) = opt else {
+        return .Err(BH_ERR_NULL_PTR)
+    }
+    match try c.to_str() {
+        .Ok(s) => .Ok(s)
+        .Err(_) => .Err(BH_ERR_INVALID_UTF8)
+    }
+}
+
+priv fn flags_from_bitmask(bitmask: u32, essential: bool) -> core.model.TabFlags {
+    core.model.TabFlags {
+        pinned: (bitmask & FLAG_PINNED) != 0,
+        essential,
+        audible: (bitmask & FLAG_AUDIBLE) != 0,
+        active: (bitmask & FLAG_ACTIVE) != 0,
+        exempt: (bitmask & FLAG_EXEMPT) != 0,
+        discarded: (bitmask & FLAG_DISCARDED) != 0,
+    }
+}
+
+priv fn map_state_error(err: core.model.StateError) -> i32 {
+    match err {
+        .NotFound => BH_ERR_NOT_FOUND
+        .SplitPaneLimitExceeded => BH_ERR_SPLIT_LIMIT
+        .DuplicateTab => BH_ERR_DUPLICATE_TAB
+        .InvalidRatio => BH_ERR_INVALID_RATIO
+        .CannotDeleteLastWorkspace => BH_ERR_CANNOT_DELETE_LAST_WORKSPACE
+    }
+}
+
+priv fn has_essential(essentials: Vec<core.model.Essential>, key: str) -> bool {
+    for essential in essentials {
+        if essential.key == key {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_tab_index(tabs: Vec<core.model.TabEntry>, key: str) -> Option<u64> {
+    for i in 0..tabs.len() {
+        if tabs[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn close_tab_in_state(mut state: core.state.CoreState, key: str) -> i32 {
+    let .Some(tab_idx) = find_tab_index(state.tabs, key) else {
+        return BH_ERR_NOT_FOUND
+    }
+    let _ = state.tabs.try_remove(tab_idx)
+    let split_ids: Vec<u64> = []
+    for split in state.splits {
+        if split.tab_keys.contains(key) {
+            split_ids.push(split.id)
+        }
+    }
+    for split_id in split_ids {
+        match try state.remove_split_pane(split_id, key) {
+            .Ok(_) => ()
+            .Err(err) => return map_state_error(err)
+        }
+    }
+    BH_OK
+}
+
+priv fn resolve_split_id(
+    splits: Vec<core.model.SplitGroup>,
+    window_id: u64,
+    workspace_id: u64,
+    doc: std.json.Value,
+) -> Result<u64, i32> {
+    if doc.get_view("split_id") is .Some(v) {
+        let .Some(split_id) = v.as_u64() else {
+            return .Err(BH_ERR_INVALID_JSON)
+        }
+        for split in splits {
+            if split.id == split_id
+                && split.window_id == window_id
+                && split.workspace_id == workspace_id
+            {
+                return .Ok(split_id)
+            }
+        }
+        return .Err(BH_ERR_NOT_FOUND)
+    }
+    for split in splits {
+        if split.window_id == window_id && split.workspace_id == workspace_id {
+            return .Ok(split.id)
+        }
+    }
+    .Err(BH_ERR_NOT_FOUND)
+}
+
+priv fn apply_split_op(
+    mut state: core.state.CoreState,
+    window_id: u64,
+    workspace_id: u64,
+    op_json: str,
+) -> i32 {
+    let .Ok(doc) = try std.json.Value.parse(op_json) else {
+        return BH_ERR_INVALID_JSON
+    }
+    if !doc.is_object() {
+        return BH_ERR_INVALID_JSON
+    }
+    let .Some(op_val) = doc.get_view("op") else {
+        return BH_ERR_INVALID_JSON
+    }
+    let .Some(op) = op_val.as_str() else {
+        return BH_ERR_INVALID_JSON
+    }
+
+    if op == "create" {
+        let .Some(keys_val) = doc.get_view("tab_keys") else {
+            return BH_ERR_INVALID_JSON
+        }
+        if !keys_val.is_array() {
+            return BH_ERR_INVALID_JSON
+        }
+        let tab_keys: Vec<str> = Vec.with_capacity<str>(keys_val.len())
+        for i in 0..keys_val.len() {
+            let .Some(item) = keys_val.at_view(i) else {
+                return BH_ERR_INVALID_JSON
+            }
+            let .Some(k) = item.as_str() else {
+                return BH_ERR_INVALID_JSON
+            }
+            tab_keys.push(k)
+        }
+        return match try state.create_split(window_id, workspace_id, tab_keys) {
+            .Ok(split_id) => {
+                if split_id <= std.i32.MAX.to_u64() {
+                    split_id.to_i32()
+                } else {
+                    BH_ERR_CODEC
+                }
+            }
+            .Err(err) => map_state_error(err)
+        }
+    }
+
+    if op == "add" {
+        let split_id = match resolve_split_id(state.splits, window_id, workspace_id, doc) {
+            .Ok(id) => id
+            .Err(code) => return code
+        }
+        let .Some(key_val) = doc.get_view("tab_key") else {
+            return BH_ERR_INVALID_JSON
+        }
+        let .Some(tab_key) = key_val.as_str() else {
+            return BH_ERR_INVALID_JSON
+        }
+        return match try state.add_split_pane(split_id, tab_key) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+
+    if op == "remove" {
+        let split_id = match resolve_split_id(state.splits, window_id, workspace_id, doc) {
+            .Ok(id) => id
+            .Err(code) => return code
+        }
+        let .Some(key_val) = doc.get_view("tab_key") else {
+            return BH_ERR_INVALID_JSON
+        }
+        let .Some(tab_key) = key_val.as_str() else {
+            return BH_ERR_INVALID_JSON
+        }
+        return match try state.remove_split_pane(split_id, tab_key) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+
+    if op == "resize" {
+        let split_id = match resolve_split_id(state.splits, window_id, workspace_id, doc) {
+            .Ok(id) => id
+            .Err(code) => return code
+        }
+        let .Some(ratios_val) = doc.get_view("ratios") else {
+            return BH_ERR_INVALID_JSON
+        }
+        if !ratios_val.is_array() {
+            return BH_ERR_INVALID_JSON
+        }
+        let ratios: Vec<f64> = Vec.with_capacity<f64>(ratios_val.len())
+        for i in 0..ratios_val.len() {
+            let .Some(item) = ratios_val.at_view(i) else {
+                return BH_ERR_INVALID_JSON
+            }
+            let r = match item.as_f64() {
+                .Some(f) => f
+                .None => {
+                    let .Some(iv) = item.as_i64() else {
+                        return BH_ERR_INVALID_JSON
+                    }
+                    iv.to_f64()
+                }
+            }
+            ratios.push(r)
+        }
+        return match try state.resize_split(split_id, ratios) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+
+    BH_ERR_INVALID_JSON
+}
+
+priv fn encode_workspaces_json(workspaces: Vec<core.model.Workspace>) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for ws in workspaces {
+        w.begin_object()
+        w.field_u64("id", ws.id)
+        w.field_str("name", ws.name)
+        w.field_str("icon", ws.icon)
+        w.field_str("color", ws.color)
+        w.field_u64("user_context_id", ws.user_context_id.to_u64())
+        w.end_object()
+    }
+    w.end_array()
+    w.finish_bytes()
+}
+
+priv fn encode_switch_json(
+    window_id: u64,
+    workspace_id: u64,
+    tab_keys: Vec<str>,
+) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("window_id", window_id)
+    w.field_u64("workspace_id", workspace_id)
+    w.key("tab_keys")
+    w.begin_array()
+    for key in tab_keys {
+        w.str(key)
+    }
+    w.end_array()
+    w.end_object()
+    w.finish_bytes()
+}
+
+priv fn encode_string_array_json(items: Vec<str>) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for item in items {
+        w.str(item)
+    }
+    w.end_array()
+    w.finish_bytes()
+}
+
+priv fn search_kind_str(kind: core.search.SearchKind) -> str {
+    match kind {
+        .Tab => "tab"
+        .Workspace => "workspace"
+        .Essential => "essential"
+    }
+}
+
+priv fn encode_search_hits_json(hits: Vec<core.search.SearchHit>) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for hit in hits {
+        w.begin_object()
+        w.field_str("kind", search_kind_str(hit.kind))
+        w.field_str("id_or_key", hit.id_or_key)
+        w.field_str("title", hit.title)
+        w.field_str("subtitle", hit.subtitle)
+        w.field_i64("score", hit.score.to_i64())
+        w.end_object()
+    }
+    w.end_array()
+    w.finish_bytes()
+}
+
+test "flags_from_bitmask maps all 6 documented bits" {
+    let all = flags_from_bitmask(63, true)
+    assert all.pinned
+    assert all.essential
+    assert all.audible
+    assert all.active
+    assert all.exempt
+    assert all.discarded
+
+    let none = flags_from_bitmask(0, false)
+    assert !none.pinned
+    assert !none.essential
+    assert !none.audible
+    assert !none.active
+    assert !none.exempt
+    assert !none.discarded
+}
+
+test "close_tab_in_state removes tab and dissolves 2-pane split" {
+    let state = core.state.CoreState.new()
+    let ws = state.default_workspace_id
+    assert (try state.register_tab(1, ws, "t1", "One", "https://1.example", 1)).is_ok()
+    assert (try state.register_tab(1, ws, "t2", "Two", "https://2.example", 2)).is_ok()
+    let sid = apply_split_op(mut state, 1, ws, "{\"op\":\"create\",\"tab_keys\":[\"t1\",\"t2\"]}")
+    assert sid == 1
+    assert state.splits.len() == 1
+    assert close_tab_in_state(mut state, "t2") == BH_OK
+    assert state.tabs.len() == 1
+    assert state.splits.len() == 0
+    assert close_tab_in_state(mut state, "t2") == BH_ERR_NOT_FOUND
+}
+
+test "json encoders emit valid deterministic payloads" {
+    let state = core.state.CoreState.new()
+    let ws_json = encode_workspaces_json(state.workspaces).to_str()?
+    assert ws_json == "[{\"id\":1,\"name\":\"Personal\",\"icon\":\"\",\"color\":\"\",\"user_context_id\":0}]"
+
+    let sw_json = encode_switch_json(1, 2, ["a", "b\"c"]).to_str()?
+    assert sw_json == "{\"window_id\":1,\"workspace_id\":2,\"tab_keys\":[\"a\",\"b\\\"c\"]}"
+
+    let arr_json = encode_string_array_json(["x", "y"]).to_str()?
+    assert arr_json == "[\"x\",\"y\"]"
+
+    let hits: Vec<core.search.SearchHit> = [
+        core.search.SearchHit {
+            kind: core.search.SearchKind.Tab,
+            id_or_key: "t1",
+            title: "Docs",
+            subtitle: "https://example.com",
+            score: 36,
+        },
+    ]
+    let search_json = encode_search_hits_json(hits).to_str()?
+    assert search_json == "[{\"kind\":\"tab\",\"id_or_key\":\"t1\",\"title\":\"Docs\",\"subtitle\":\"https://example.com\",\"score\":36}]"
+}
+
+test "apply_split_op validates malformed input and enforces 4-pane cap" {
+    let state = core.state.CoreState.new()
+    let ws = state.default_workspace_id
+    assert (try state.register_tab(1, ws, "t1", "1", "https://1", 1)).is_ok()
+    assert (try state.register_tab(1, ws, "t2", "2", "https://2", 2)).is_ok()
+    assert (try state.register_tab(1, ws, "t3", "3", "https://3", 3)).is_ok()
+    assert (try state.register_tab(1, ws, "t4", "4", "https://4", 4)).is_ok()
+    assert (try state.register_tab(1, ws, "t5", "5", "https://5", 5)).is_ok()
+
+    assert apply_split_op(mut state, 1, ws, "{bad") == BH_ERR_INVALID_JSON
+    assert apply_split_op(mut state, 1, ws, "[]") == BH_ERR_INVALID_JSON
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"unknown\"}") == BH_ERR_INVALID_JSON
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"add\",\"split_id\":\"x\",\"tab_key\":\"t3\"}") == BH_ERR_INVALID_JSON
+
+    let sid = apply_split_op(mut state, 1, ws, "{\"op\":\"create\",\"tab_keys\":[\"t1\",\"t2\"]}")
+    assert sid == 1
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"add\",\"tab_key\":\"t3\"}") == BH_OK
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"add\",\"split_id\":1,\"tab_key\":\"t4\"}") == BH_OK
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"add\",\"split_id\":1,\"tab_key\":\"t5\"}") == BH_ERR_SPLIT_LIMIT
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"resize\",\"split_id\":1,\"ratios\":[1,1,1,1]}") == BH_OK
+    assert apply_split_op(mut state, 1, ws, "{\"op\":\"remove\",\"split_id\":1,\"tab_key\":\"t4\"}") == BH_OK
+    assert state.splits[0].tab_keys.len() == 3
+}
+
+test "load_or_default recovers from missing and corrupt snapshots" {
+    provide { std.sys.MemFs } {
+        let missing = load_or_default("missing.bin")
+        assert missing.workspaces.len() == 1
+        assert missing.default_workspace_id == 1
+
+        std.sys.Fs.write("corrupt.bin", std.bytes.of_str("NOT_A_VALID_SNAPSHOT").view_of().to_vec())?
+        let recovered = load_or_default("corrupt.bin")
+        assert recovered.workspaces.len() == 1
+        assert recovered.default_workspace_id == 1
+    }
+}
