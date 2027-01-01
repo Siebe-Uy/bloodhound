@@ -518,6 +518,16 @@ class FakeElement {
     walk(this);
     return results;
   }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) {
+        return true;
+      }
+      cur = cur.parentNode ?? null;
+    }
+    return false;
+  }
   focus() {
     this.focused = true;
   }
@@ -3355,6 +3365,23 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(essentialCalls[0][0], "tab-b");
     assert.equal(essentialCalls[0][4], true);
 
+    // Dropping a foldered tab onto a pinned tab row pins it AND clears folder_id to 0
+    const folderClearStart = folderCalls.length;
+    const tPinnedTarget = new FakeElement("tab");
+    tPinnedTarget.label = "Pinned Target";
+    tPinnedTarget.pinned = true;
+    tPinnedTarget.linkedBrowser = { currentURI: { spec: "https://pinned.example" } };
+    sessionStore.setTabValue(tPinnedTarget, TAB_KEY_ATTR, "tab-pinned-target");
+    tA.pinned = false;
+    reorderGBrowser.tabs = [tPinnedTarget, tA, tB];
+    assert.equal(ops.onReorderTab("tab-a", "tab-pinned-target", "after", 9), true);
+    assert.equal(tA.pinned, true);
+    assert.ok(
+      folderCalls
+        .slice(folderClearStart)
+        .some((c) => c.key === "tab-a" && c.folderId === 0)
+    );
+
     // Degraded bridge safety: handlers must not throw when bridge is unavailable
     const degradedHandlers = createSidebarDragHandlers({
       workspaces,
@@ -3368,6 +3395,65 @@ describe("bloodhound-sidebar controller", () => {
     assert.doesNotThrow(() => degradedHandlers.onDropTabOnPinned("tab-home"));
     assert.doesNotThrow(() => degradedHandlers.onDropTabOnEssentials("tab-home"));
     assert.doesNotThrow(() => degradedHandlers.onDropTabOnWorkspace("tab-home", 2));
+    ctrl.destroy();
+  });
+
+  it("dragleave to a child element preserves drop indicators on tab rows and folder headers", () => {
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({ "bloodhound-tab-list": tabListEl });
+    const ctrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+    });
+
+    ctrl.renderTabList(
+      [
+        { key: "t1", title: "Alpha", url: "https://a.example", icon: "" },
+        { key: "t2", title: "Beta", url: "https://b.example", icon: "" },
+      ],
+      {
+        activeKey: "t1",
+        folders: [{ id: 3, workspace_id: 1, name: "Docs", collapsed: false }],
+        tabFolderMap: {},
+      }
+    );
+
+    const rows = tabListEl.querySelectorAll(".bloodhound-tab-row");
+    const row1 = rows[0];
+    const row2 = rows[1];
+    const row2ChildBtn = row2.querySelectorAll(".bloodhound-tab-item")[0];
+    const folderHeader = tabListEl.querySelectorAll(".bloodhound-folder-header")[0];
+    const folderChildToggle = folderHeader.querySelectorAll(".bloodhound-folder-toggle")[0];
+
+    row2.getBoundingClientRect = () => ({ top: 100, height: 32, left: 0, width: 220 });
+
+    const store = new Map();
+    const dt = {
+      setData: (k, v) => store.set(k, v),
+      getData: (k) => store.get(k) ?? "",
+    };
+
+    row1.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+
+    // Hover row2 -> dragleave into its child button must NOT clear data-drop-position
+    row2.dispatchEvent({ type: "dragover", clientY: 106, dataTransfer: dt });
+    assert.equal(row2.getAttribute("data-drop-position"), "before");
+    row2.dispatchEvent({ type: "dragleave", relatedTarget: row2ChildBtn });
+    assert.equal(row2.getAttribute("data-drop-position"), "before");
+    // Leaving row2 to an outside node clears data-drop-position
+    row2.dispatchEvent({ type: "dragleave", relatedTarget: tabListEl });
+    assert.equal(row2.hasAttribute("data-drop-position"), false);
+
+    // Hover folderHeader -> dragleave into its child toggle must NOT clear data-drop-target
+    folderHeader.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(folderHeader.getAttribute("data-drop-target"), "true");
+    folderHeader.dispatchEvent({ type: "dragleave", relatedTarget: folderChildToggle });
+    assert.equal(folderHeader.getAttribute("data-drop-target"), "true");
+    // Leaving folderHeader to an outside node clears data-drop-target
+    folderHeader.dispatchEvent({ type: "dragleave", relatedTarget: tabListEl });
+    assert.equal(folderHeader.hasAttribute("data-drop-target"), false);
+
+    row1.dispatchEvent({ type: "dragend" });
     ctrl.destroy();
   });
 });

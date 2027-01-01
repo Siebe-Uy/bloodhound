@@ -408,7 +408,11 @@ export function createSidebarController(deps = {}) {
       setMoveDropEffect(evt);
       setDropPositionIndicator(row, computeRowDropPosition(row, evt));
     });
-    row.addEventListener?.("dragleave", () => {
+    row.addEventListener?.("dragleave", (evt) => {
+      const related = evt?.relatedTarget ?? null;
+      if (related && typeof row.contains === "function" && row.contains(related)) {
+        return;
+      }
       clearElementDropIndicator(row);
     });
     row.addEventListener?.("drop", (evt) => {
@@ -439,7 +443,11 @@ export function createSidebarController(deps = {}) {
       setMoveDropEffect(evt);
       setDropTargetIndicator(element);
     });
-    element.addEventListener?.("dragleave", () => {
+    element.addEventListener?.("dragleave", (evt) => {
+      const related = evt?.relatedTarget ?? null;
+      if (related && typeof element.contains === "function" && element.contains(related)) {
+        return;
+      }
       clearElementDropIndicator(element);
     });
     element.addEventListener?.("drop", (evt) => {
@@ -2076,7 +2084,9 @@ export function createSidebarDragHandlers({
         destIndex = Math.max(0, Math.min(tabs.length - 1, destIndex));
         gBrowser.moveTabTo(sourceTab, destIndex);
       }
-      if (!targetTab.pinned) {
+      if (targetTab.pinned) {
+        bridge?.setTabFolder?.(sourceKey, 0);
+      } else {
         const fid = Number(targetFolderId);
         bridge?.setTabFolder?.(sourceKey, Number.isFinite(fid) && fid > 0 ? fid : 0);
       }
