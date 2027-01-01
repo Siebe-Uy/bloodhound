@@ -42,7 +42,9 @@ function createMockCtypes({
   jsonResponses = {},
   readStringThrows = false,
   workspaceCreateId = 7,
+  folderCreateId = 11,
   splitMutateCode = 3,
+  omitOptionalSymbols = false,
 } = {}) {
   const calls = [];
   let closed = 0;
@@ -214,6 +216,95 @@ function createMockCtypes({
                         score: 42,
                       },
                     ])
+                );
+              };
+            case "bh_essential_list_json":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle) => {
+                calls.push(["bh_essential_list_json", handle]);
+                return makePtr(
+                  jsonResponses.essentialList ??
+                    JSON.stringify([
+                      {
+                        id: 1,
+                        key: "ess-1",
+                        title: "Mail",
+                        url: "https://mail.example",
+                        user_context_id: 0,
+                      },
+                    ])
+                );
+              };
+            case "bh_folder_create":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, workspaceId, folderName, outId) => {
+                calls.push(["bh_folder_create", handle, workspaceId, folderName]);
+                outId.value = folderCreateId;
+                return BH_OK;
+              };
+            case "bh_folder_rename":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, folderId, folderName) => {
+                calls.push(["bh_folder_rename", handle, folderId, folderName]);
+                return BH_OK;
+              };
+            case "bh_folder_set_collapsed":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, folderId, collapsed) => {
+                calls.push(["bh_folder_set_collapsed", handle, folderId, collapsed]);
+                return BH_OK;
+              };
+            case "bh_folder_delete":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, folderId) => {
+                calls.push(["bh_folder_delete", handle, folderId]);
+                return BH_OK;
+              };
+            case "bh_folder_list_json":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, workspaceId) => {
+                calls.push(["bh_folder_list_json", handle, workspaceId]);
+                return makePtr(
+                  jsonResponses.folderList ??
+                    JSON.stringify([
+                      {
+                        id: 11,
+                        workspace_id: workspaceId || 1,
+                        name: "Research",
+                        collapsed: false,
+                      },
+                    ])
+                );
+              };
+            case "bh_tab_set_folder":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, key, folderId) => {
+                calls.push(["bh_tab_set_folder", handle, key, folderId]);
+                return BH_OK;
+              };
+            case "bh_tab_folders_json":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, workspaceId) => {
+                calls.push(["bh_tab_folders_json", handle, workspaceId]);
+                return makePtr(
+                  jsonResponses.tabFolders ??
+                    JSON.stringify({ "tab-1": 11 })
                 );
               };
             default:
@@ -536,6 +627,93 @@ describe("BloodhoundBridge", () => {
     assert.deepEqual(bridgeThrow.search("x"), []);
     assert.equal(throwMock.freedPtrs.length, 1);
   });
+
+  it("binds and calls all 8 folder/essential symbols and degrades safely when omitted or uninitialized", () => {
+    // 1. Degraded / uninitialized bridge returns safe defaults
+    const degraded = createBloodhoundBridge({
+      ctypes: createMockCtypes({ openThrows: new Error("missing") }).ctypes,
+    });
+    degraded.init("/tmp/prof", "/missing/lib.dylib");
+    assert.deepEqual(degraded.listEssentials(), []);
+    assert.deepEqual(degraded.createFolder(1, "Docs"), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+      id: null,
+    });
+    assert.deepEqual(degraded.renameFolder(11, "Renamed"), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.setFolderCollapsed(11, true), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.deleteFolder(11), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.listFolders(1), []);
+    assert.deepEqual(degraded.setTabFolder("tab-1", 11), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.getTabFolders(1), {});
+
+    // 2. Legacy mock dylib omitting optional symbols still initializes and returns safe defaults
+    const legacyMock = createMockCtypes({ omitOptionalSymbols: true });
+    const legacyBridge = createBloodhoundBridge({ ctypes: legacyMock.ctypes });
+    assert.deepEqual(legacyBridge.init("/tmp/prof", "/tmp/libbloodhound.dylib"), {
+      ok: true,
+      degradedReason: null,
+    });
+    assert.deepEqual(legacyBridge.listEssentials(), []);
+    assert.equal(legacyBridge.createFolder(1, "Docs").ok, false);
+    assert.equal(legacyBridge.renameFolder(11, "New").ok, false);
+    assert.equal(legacyBridge.setFolderCollapsed(11, true).ok, false);
+    assert.equal(legacyBridge.deleteFolder(11).ok, false);
+    assert.deepEqual(legacyBridge.listFolders(1), []);
+    assert.equal(legacyBridge.setTabFolder("tab-1", 11).ok, false);
+    assert.deepEqual(legacyBridge.getTabFolders(1), {});
+
+    // 3. Full dylib binds and invokes all 8 new symbols and frees returned JSON strings
+    const mock = createMockCtypes({ folderCreateId: 19 });
+    const bridge = createBloodhoundBridge({ ctypes: mock.ctypes });
+    assert.equal(bridge.init("/tmp/prof", "/tmp/libbloodhound.dylib").ok, true);
+
+    assert.deepEqual(bridge.listEssentials(), [
+      {
+        id: 1,
+        key: "ess-1",
+        title: "Mail",
+        url: "https://mail.example",
+        user_context_id: 0,
+      },
+    ]);
+    assert.deepEqual(bridge.createFolder(2, "Research"), {
+      ok: true,
+      code: BH_OK,
+      id: 19,
+    });
+    assert.deepEqual(bridge.renameFolder(19, "Papers"), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.setFolderCollapsed(19, true), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.setFolderCollapsed(19, false), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.deleteFolder(19), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.listFolders(2), [
+      { id: 11, workspace_id: 2, name: "Research", collapsed: false },
+    ]);
+    assert.deepEqual(bridge.setTabFolder("tab-1", 11), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.getTabFolders(2), { "tab-1": 11 });
+
+    // Verify exact C ABI call arguments
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_create" && c[1] === 42 && c[2] === 2 && c[3] === "Research"));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_rename" && c[1] === 42 && c[2] === 19 && c[3] === "Papers"));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_set_collapsed" && c[1] === 42 && c[2] === 19 && c[3] === 1));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_set_collapsed" && c[1] === 42 && c[2] === 19 && c[3] === 0));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_delete" && c[1] === 42 && c[2] === 19));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_tab_set_folder" && c[1] === 42 && c[2] === "tab-1" && c[3] === 11));
+    // 3 JSON-returning calls freed their native pointers
+    assert.equal(mock.freedPtrs.length, 3);
+  });
 });
 
 describe("BloodhoundWorkspaces", () => {
@@ -799,6 +977,252 @@ describe("BloodhoundWorkspaces", () => {
     assert.equal(created.ok, true);
     assert.equal(created.userContextId, 0);
     assert.equal(manager.getWorkspaceForContainer(0), 1);
+  });
+
+  it("reconcileWindowTabs stamps data-bloodhound-essential on restored Essential tabs", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const upserts = [];
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+      ],
+      listEssentials: () => [
+        {
+          id: 1,
+          key: "ess-mail",
+          title: "Mail",
+          url: "https://mail.example",
+          user_context_id: 0,
+        },
+      ],
+      upsertTab: (args) => {
+        upserts.push(args);
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const makeTab = (label, key) => {
+      const el = new FakeElement("tab");
+      el.label = label;
+      el.userContextId = 0;
+      el.linkedBrowser = { currentURI: { spec: `https://${label.toLowerCase()}.example` } };
+      if (key) {
+        SessionStore.setTabValue(el, TAB_KEY_ATTR, key);
+      }
+      return el;
+    };
+
+    const mailTab = makeTab("Mail", "ess-mail");
+    const docsTab = makeTab("Docs", "normal-docs");
+    const gBrowser = { tabs: [mailTab, docsTab] };
+
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      sessionStore: SessionStore,
+    });
+
+    manager.reconcileWindowTabs(1, gBrowser);
+    assert.equal(mailTab.getAttribute("data-bloodhound-essential"), "true");
+    assert.equal(docsTab.getAttribute("data-bloodhound-essential"), null);
+    const mailUpsert = upserts.find((u) => u.key === "ess-mail");
+    const docsUpsert = upserts.find((u) => u.key === "normal-docs");
+    assert.equal(mailUpsert.flags.essential, true);
+    assert.equal(docsUpsert.flags.essential, false);
+  });
+
+  it("moveTabToWorkspace handles same-container move in place and cross-container reopen + close", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const folderClears = [];
+    const closedKeys = [];
+    const upserts = [];
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+        { id: 2, name: "Side", icon: "", color: "", user_context_id: 0 },
+        { id: 3, name: "Work", icon: "briefcase", color: "blue", user_context_id: 5 },
+      ],
+      listEssentials: () => [],
+      setTabFolder: (key, folderId) => {
+        folderClears.push({ key, folderId });
+        return { ok: true, code: BH_OK };
+      },
+      upsertTab: (args) => {
+        upserts.push(args);
+        return { ok: true, code: BH_OK };
+      },
+      closeTab: (key) => {
+        closedKeys.push(key);
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const makeTab = (label, url, cid) => {
+      const el = new FakeElement("tab");
+      el.label = label;
+      el.userContextId = cid;
+      el.setAttribute("usercontextid", String(cid));
+      el.linkedBrowser = { currentURI: { spec: url } };
+      return el;
+    };
+
+    const tabA = makeTab("Home", "https://home.example", 0);
+    const tabB = makeTab("Notes", "https://notes.example", 0);
+    const removedTabs = [];
+    const addedTabs = [];
+    const gBrowser = {
+      tabs: [tabA, tabB],
+      selectedTab: tabA,
+      hideTab: (t) => {
+        if (t === gBrowser.selectedTab) {
+          throw new Error("Cannot hide selectedTab");
+        }
+        t.hidden = true;
+      },
+      showTab: (t) => {
+        t.hidden = false;
+      },
+      addTab: (url, opts) => {
+        const created = makeTab("Reopened", url, opts.userContextId ?? 0);
+        addedTabs.push({ url, opts, tab: created });
+        gBrowser.tabs.push(created);
+        return created;
+      },
+      removeTab: (t) => {
+        removedTabs.push(t);
+        const idx = gBrowser.tabs.indexOf(t);
+        if (idx !== -1) {
+          gBrowser.tabs.splice(idx, 1);
+        }
+      },
+    };
+
+    let seq = 0;
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      sessionStore: SessionStore,
+      generateKey: () => `mv-key-${++seq}`,
+    });
+    manager.reconcileWindowTabs(1, gBrowser);
+
+    // 1. Same-container move (workspace 1 -> workspace 2, both cid 0): in place, folder cleared
+    const sameRes = manager.moveTabToWorkspace(tabB, 2, 1, gBrowser);
+    assert.equal(sameRes.ok, true);
+    assert.equal(sameRes.reopened, false);
+    assert.equal(sameRes.tab, tabB);
+    assert.equal(tabB.hidden, true);
+    assert.ok(
+      folderClears.some((c) => c.key === "mv-key-2" && c.folderId === 0)
+    );
+    assert.ok(
+      upserts.some((u) => u.key === "mv-key-2" && u.workspaceId === 2)
+    );
+    assert.equal(removedTabs.length, 0);
+
+    // 2. Cross-container move (workspace 2 cid 0 -> workspace 3 cid 5): reopens in cid 5, clears folder, closes old tab
+    const crossRes = manager.moveTabToWorkspace(tabB, 3, 1, gBrowser);
+    assert.equal(crossRes.ok, true);
+    assert.equal(crossRes.reopened, true);
+    assert.notEqual(crossRes.tab, tabB);
+    assert.equal(addedTabs.length, 1);
+    assert.equal(addedTabs[0].url, "https://notes.example");
+    assert.equal(addedTabs[0].opts.userContextId, 5);
+    assert.equal(getTabContainerId(crossRes.tab), 5);
+    assert.ok(removedTabs.includes(tabB));
+    assert.ok(closedKeys.includes("mv-key-2"));
+    const newKey = manager.getTabKey(crossRes.tab);
+    assert.equal(newKey, "mv-key-3");
+    assert.ok(
+      folderClears.some((c) => c.key === "mv-key-3" && c.folderId === 0)
+    );
+    assert.ok(
+      upserts.some((u) => u.key === "mv-key-3" && u.workspaceId === 3)
+    );
+    // Active workspace is still 1, so the reopened tab in workspace 3 is hidden
+    assert.equal(crossRes.tab.hidden, true);
+  });
+
+  it("findEssentialAcrossWindows locates an open Essential in current or secondary browser window", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const manager = createBloodhoundWorkspaces({
+      bridge: { isReady: true, listWorkspaces: () => [] },
+      sessionStore: SessionStore,
+    });
+
+    const localTab = new FakeElement("tab");
+    SessionStore.setTabValue(localTab, TAB_KEY_ATTR, "ess-local");
+    const remoteTab = new FakeElement("tab");
+    SessionStore.setTabValue(remoteTab, TAB_KEY_ATTR, "ess-remote");
+
+    const win1 = { id: "win1", closed: false };
+    const gb1 = { ownerGlobal: win1, tabs: [localTab] };
+    win1.gBrowser = gb1;
+
+    const win2 = { id: "win2", closed: false };
+    const gb2 = { ownerGlobal: win2, tabs: [remoteTab] };
+    win2.gBrowser = gb2;
+
+    // XPCOM-style enumerator
+    const makeEnumerator = (items) => {
+      let i = 0;
+      return {
+        hasMoreElements: () => i < items.length,
+        getNext: () => items[i++],
+      };
+    };
+
+    // Finds local Essential first
+    const foundLocal = manager.findEssentialAcrossWindows(
+      "ess-local",
+      gb1,
+      () => makeEnumerator([win1, win2])
+    );
+    assert.deepEqual(foundLocal, { window: win1, gBrowser: gb1, tab: localTab });
+
+    // Finds Essential in secondary window
+    const foundRemote = manager.findEssentialAcrossWindows(
+      "ess-remote",
+      gb1,
+      () => makeEnumerator([win1, win2])
+    );
+    assert.deepEqual(foundRemote, { window: win2, gBrowser: gb2, tab: remoteTab });
+
+    // Returns null when not open in any window
+    assert.equal(
+      manager.findEssentialAcrossWindows("ess-missing", gb1, () => makeEnumerator([win1, win2])),
+      null
+    );
   });
 });
 
