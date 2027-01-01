@@ -830,6 +830,89 @@
   font-weight: 500;
 }
 
+/* ==========================================================================
+ * Self-Update Pill (Obsidian Precision / Crisp Alabaster)
+ * ========================================================================== */
+
+#bloodhound-update-pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 4px;
+  border: 1px solid var(--bh-border-subtle);
+  border-radius: var(--bh-radius-sm);
+  background: var(--bh-bg-surface);
+  overflow: hidden;
+}
+
+#bloodhound-update-pill[hidden] {
+  display: none !important;
+}
+
+#bloodhound-sidebar[data-mode="collapsed"] #bloodhound-update-pill {
+  display: none;
+}
+
+#bloodhound-update-pill[data-status="ready"] {
+  border-color: var(--bh-crimson-border);
+  background: var(--bh-crimson-soft);
+}
+
+#bloodhound-update-pill[data-status="error"] {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.bloodhound-update-btn {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--bh-text-primary);
+  font-family: var(--bh-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.bloodhound-update-btn:hover {
+  color: var(--bh-accent-hover);
+}
+
+.bloodhound-update-dismiss {
+  flex: 0 0 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--bh-radius-xs);
+  background: transparent;
+  color: var(--bh-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bloodhound-update-dismiss:hover {
+  background: var(--bh-bg-elevated);
+  color: var(--bh-text-primary);
+}
+
+.bloodhound-update-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--bh-accent);
+  transition: width var(--bh-duration-fast) var(--bh-ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
   #bloodhound-sidebar[data-mode="compact"],
   .bloodhound-icon-button,

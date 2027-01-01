@@ -9,6 +9,10 @@ import {
   selectReleaseAssets,
   createBloodhoundUpdater,
 } from "../modules/BloodhoundUpdater.sys.mjs";
+import {
+  createSidebarController,
+  createUpdatePillController,
+} from "../content/bloodhound-sidebar.js";
 
 function createMemoryPrefs(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -324,4 +328,246 @@ test("downloadUpdate cleans up staging directory on SHA-256 mismatch", async () 
   assert.equal(updater.getState().status, "error");
   assert.match(updater.getState().error, /SHA-256/i);
   assert.deepEqual(removedDirs, ["/Users/test/Library/Caches/Bloodhound/updates/0.2.0"]);
+});
+
+function createFakeDom() {
+  const byId = new Map();
+  function makeEl(tag, id = "") {
+    const listeners = new Map();
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      className: "",
+      textContent: "",
+      value: "",
+      hidden: false,
+      style: {},
+      children: [],
+      parentNode: null,
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === "id") {
+          el.id = String(v);
+          byId.set(el.id, el);
+        }
+        if (k === "hidden") {
+          el.hidden = true;
+        }
+      },
+      getAttribute(k) {
+        return attrs.get(k) ?? null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+        if (k === "hidden") {
+          el.hidden = false;
+        }
+      },
+      appendChild(child) {
+        child.parentNode = el;
+        el.children.push(child);
+        if (child.id) {
+          byId.set(child.id, child);
+        }
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentNode = el;
+        const idx = el.children.indexOf(ref);
+        if (idx >= 0) {
+          el.children.splice(idx, 0, child);
+        } else {
+          el.children.push(child);
+        }
+        if (child.id) {
+          byId.set(child.id, child);
+        }
+        return child;
+      },
+      replaceChildren(...nodes) {
+        el.children = [];
+        for (const n of nodes) {
+          el.appendChild(n);
+        }
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) {
+          listeners.set(type, []);
+        }
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type) ?? [];
+        listeners.set(type, list.filter((f) => f !== fn));
+      },
+      click() {
+        for (const fn of listeners.get("click") ?? []) {
+          fn({ type: "click", target: el, stopPropagation() {} });
+        }
+      },
+      remove() {
+        if (el.parentNode) {
+          el.parentNode.children = el.parentNode.children.filter((c) => c !== el);
+        }
+        if (el.id) {
+          byId.delete(el.id);
+        }
+      },
+    };
+    if (id) {
+      byId.set(id, el);
+    }
+    return el;
+  }
+
+  const sidebar = makeEl("aside", "bloodhound-sidebar");
+  const ws = makeEl("nav", "bloodhound-workspace-switcher");
+  sidebar.appendChild(ws);
+  const qs = makeEl("div", "bloodhound-quick-switcher");
+  const qsInput = makeEl("input", "bloodhound-quick-switcher-input");
+  const qsResults = makeEl("div", "bloodhound-quick-switcher-results");
+  qs.appendChild(qsInput);
+  qs.appendChild(qsResults);
+
+  return {
+    sidebar,
+    ws,
+    qsInput,
+    qsResults,
+    document: {
+      getElementById: (id) => byId.get(id) ?? null,
+      createElement: (tag) => makeEl(tag),
+    },
+  };
+}
+
+test("createUpdatePillController renders all updater states and wires actions", async () => {
+  const dom = createFakeDom();
+  let listener = null;
+  const calls = [];
+  const openedUrls = [];
+  let timerFn = null;
+  const fakeUpdater = {
+    state: { status: "idle", currentVersion: "0.1.0", availableVersion: "", releaseUrl: "", progress: 0, error: "" },
+    getState() {
+      return { ...this.state };
+    },
+    subscribe(fn) {
+      listener = fn;
+      return () => {
+        listener = null;
+      };
+    },
+    emit(patch) {
+      this.state = { ...this.state, ...patch };
+      listener?.(this.getState());
+    },
+    downloadUpdate() {
+      calls.push("download");
+    },
+    dismissUpdate() {
+      calls.push("dismiss");
+    },
+    applyUpdateAndRestart() {
+      calls.push("apply");
+    },
+    checkForUpdates(opts) {
+      calls.push(`check:${Boolean(opts?.force)}`);
+    },
+  };
+
+  const pillCtrl = createUpdatePillController({
+    document: dom.document,
+    updater: fakeUpdater,
+    onOpenUrl: (u) => openedUrls.push(u),
+    setTimeoutFn: (fn) => {
+      timerFn = fn;
+      return 1;
+    },
+    clearTimeoutFn: () => {
+      timerFn = null;
+    },
+  });
+  pillCtrl.init();
+
+  const pill = dom.document.getElementById("bloodhound-update-pill");
+  assert.ok(pill);
+  assert.equal(pill.hidden, true);
+  assert.equal(dom.sidebar.children[0], pill);
+
+  // available
+  fakeUpdater.emit({ status: "available", availableVersion: "0.2.0" });
+  assert.equal(pill.hidden, false);
+  assert.equal(pill.getAttribute("data-status"), "available");
+  const primaryBtn = pill.children.find((c) => c.className === "bloodhound-update-btn");
+  const dismissBtn = pill.children.find((c) => c.className === "bloodhound-update-dismiss");
+  assert.equal(primaryBtn.textContent, "Update v0.2.0");
+  primaryBtn.click();
+  dismissBtn.click();
+  assert.deepEqual(calls.slice(0, 2), ["download", "dismiss"]);
+
+  // downloading
+  fakeUpdater.emit({ status: "downloading", progress: 50 });
+  const dlBtn = pill.children.find((c) => c.className === "bloodhound-update-btn");
+  const bar = pill.children.find((c) => c.className === "bloodhound-update-progress");
+  assert.equal(dlBtn.textContent, "Updating… 50%");
+  assert.equal(bar.style.width, "50%");
+
+  // ready
+  fakeUpdater.emit({ status: "ready", progress: 100 });
+  const readyBtn = pill.children.find((c) => c.className === "bloodhound-update-btn");
+  assert.equal(readyBtn.textContent, "Restart to update");
+  readyBtn.click();
+  assert.equal(calls.at(-1), "apply");
+
+  // read_only
+  fakeUpdater.emit({
+    status: "read_only",
+    releaseUrl: "https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.2.0",
+  });
+  const roBtn = pill.children.find((c) => c.className === "bloodhound-update-btn");
+  assert.equal(roBtn.textContent, "Move to Applications to update");
+  roBtn.click();
+  assert.deepEqual(openedUrls, ["https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.2.0"]);
+
+  // error
+  fakeUpdater.emit({ status: "error", error: "network" });
+  const errBtn = pill.children.find((c) => c.className === "bloodhound-update-btn");
+  assert.equal(errBtn.textContent, "Update failed — Retry");
+  errBtn.click();
+  assert.equal(calls.at(-1), "check:true");
+
+  // manual up_to_date toast auto-hides
+  pillCtrl.notifyManualCheck();
+  fakeUpdater.emit({ status: "up_to_date", currentVersion: "0.1.0" });
+  assert.equal(pill.hidden, false);
+  assert.equal(pill.children[0].textContent, "Up to date (v0.1.0)");
+  assert.equal(typeof timerFn, "function");
+  timerFn();
+  assert.equal(pill.hidden, true);
+
+  pillCtrl.destroy();
+});
+
+test("quick-switcher surfaces 'Check for Bloodhound updates' action when querying update", () => {
+  const dom = createFakeDom();
+  let checked = false;
+  const ctrl = createSidebarController({
+    document: dom.document,
+    bridge: { search: () => [] },
+    onCheckUpdates: () => {
+      checked = true;
+    },
+  });
+  ctrl.init();
+  ctrl.openQuickSwitcher("switch");
+  dom.qsInput.value = "update";
+  ctrl.refreshSearch?.();
+  // Trigger input event or activate
+  const activated = ctrl.activateSelectedResult();
+  assert.equal(activated?.kind, "action");
+  assert.equal(activated?.id_or_key, "check-updates");
+  assert.equal(checked, true);
+  ctrl.destroy();
 });

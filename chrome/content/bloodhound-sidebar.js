@@ -107,6 +107,7 @@ export function createSidebarController(deps = {}) {
   const setBoolPref = deps.setBoolPref ?? defaultSetBoolPref;
   const onActivateResult = deps.onActivateResult ?? (() => {});
   const onOpenUrl = deps.onOpenUrl ?? null;
+  const onCheckUpdates = deps.onCheckUpdates ?? null;
   const getSearchUrl = deps.getSearchUrl ?? null;
   const onSwitchWorkspace = deps.onSwitchWorkspace ?? (() => {});
   const onCreateWorkspace = deps.onCreateWorkspace ?? null;
@@ -247,7 +248,28 @@ export function createSidebarController(deps = {}) {
   function refreshSearch() {
     const input = el("bloodhound-quick-switcher-input");
     const query = input?.value ?? "";
-    results = bridge?.search?.(query, SEARCH_LIMIT) ?? [];
+    const baseResults = bridge?.search?.(query, SEARCH_LIMIT) ?? [];
+    const normalized = query.trim().toLowerCase();
+    if (
+      quickMode === "switch" &&
+      typeof onCheckUpdates === "function" &&
+      normalized.length >= 2 &&
+      ("update".includes(normalized) ||
+        normalized.includes("update") ||
+        normalized.includes("upgrade"))
+    ) {
+      results = [
+        ...baseResults,
+        {
+          kind: "action",
+          id_or_key: "check-updates",
+          title: "Check for Bloodhound updates",
+          subtitle: "GitHub Releases",
+        },
+      ];
+    } else {
+      results = baseResults;
+    }
     selectedIndex = quickMode === "newtab" ? -1 : 0;
     renderResults();
   }
@@ -346,10 +368,16 @@ export function createSidebarController(deps = {}) {
       }
     },
 
+    refreshSearch,
+
     activateSelectedResult() {
       if (selectedIndex >= 0 && results[selectedIndex]) {
         const item = results[selectedIndex];
         controller.closeQuickSwitcher();
+        if (item.kind === "action" && item.id_or_key === "check-updates") {
+          onCheckUpdates?.();
+          return item;
+        }
         onActivateResult(item);
         return item;
       }
@@ -1351,6 +1379,10 @@ function bootstrapInFirefox() {
             renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
           }
         },
+        onCheckUpdates: () => {
+          updatePill?.notifyManualCheck?.();
+          updater?.checkForUpdates?.({ force: true });
+        },
         onSwitchWorkspace: (id) => {
           workspaces.switchWorkspace(windowId, id, globalThis.gBrowser);
           renderSidebarSections(id);
@@ -1447,6 +1479,8 @@ function bootstrapInFirefox() {
       });
 
       let stopExtObserver = () => {};
+      let updater = null;
+      let updatePill = null;
       let unloaded = false;
       const runDeferredStartup = () => {
         if (unloaded) {
@@ -1472,8 +1506,34 @@ function bootstrapInFirefox() {
           findTabByKey: (key) => workspaces.findTabByKey(globalThis.gBrowser, key),
         });
         suspender.start();
+        try {
+          const { createBloodhoundUpdater } = globalThis.ChromeUtils.importESModule(
+            "chrome://bloodhound/content/modules/BloodhoundUpdater.sys.mjs"
+          );
+          updater = createBloodhoundUpdater({
+            setIntervalFn: (fn, ms) => globalThis.window.setInterval(fn, ms),
+            clearIntervalFn: (id) => globalThis.window.clearInterval(id),
+          });
+          updatePill = createUpdatePillController({
+            document: globalThis.document,
+            updater,
+            onOpenUrl: (url) => {
+              workspaces.openTabInActiveWorkspace(windowId, url, globalThis.gBrowser, {
+                triggeringPrincipal:
+                  globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.(),
+              });
+            },
+            setTimeoutFn: (fn, ms) => globalThis.window.setTimeout(fn, ms),
+            clearTimeoutFn: (id) => globalThis.window.clearTimeout(id),
+          });
+          updatePill.init();
+          updater.start();
+        } catch (err) {
+          logBloodhound("warn", `BloodhoundUpdater init skipped: ${err?.message ?? String(err)}`);
+        }
         if (globalThis.BloodhoundUI) {
           globalThis.BloodhoundUI.suspender = suspender;
+          globalThis.BloodhoundUI.updater = updater;
         }
         lifecycle.scheduleSave();
         logBloodhound("info", "deferred startup complete");
@@ -1508,6 +1568,8 @@ function bootstrapInFirefox() {
           stopExtObserver();
           lifecycle.dispose();
           suspender?.stop();
+          updater?.stop();
+          updatePill?.destroy();
           controller.destroy();
         },
         { once: true }
@@ -1536,6 +1598,160 @@ function bootstrapInFirefox() {
   } else {
     globalThis.document.addEventListener("DOMContentLoaded", startAfterPaint, { once: true });
   }
+}
+
+export function createUpdatePillController(deps = {}) {
+  const getDoc = () => deps.document ?? globalThis.document ?? null;
+  const updater = deps.updater ?? null;
+  const onOpenUrl = deps.onOpenUrl ?? (() => {});
+  const setTimeoutFn =
+    deps.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout?.(fn, ms));
+  const clearTimeoutFn =
+    deps.clearTimeoutFn ?? ((id) => globalThis.clearTimeout?.(id));
+
+  let pill = null;
+  let unsubscribe = null;
+  let hideToastTimer = null;
+  let showManualToast = false;
+
+  function clearToastTimer() {
+    if (hideToastTimer !== null) {
+      clearTimeoutFn(hideToastTimer);
+      hideToastTimer = null;
+    }
+  }
+
+  function ensurePill() {
+    const doc = getDoc();
+    if (!doc?.getElementById || !doc?.createElement) {
+      return null;
+    }
+    const existing = doc.getElementById("bloodhound-update-pill");
+    if (existing) {
+      pill = existing;
+      return pill;
+    }
+    const sidebar = doc.getElementById("bloodhound-sidebar");
+    if (!sidebar) {
+      return null;
+    }
+    const el = doc.createElement("div");
+    el.id = "bloodhound-update-pill";
+    el.setAttribute("id", "bloodhound-update-pill");
+    el.setAttribute("role", "status");
+    el.hidden = true;
+    const ws = doc.getElementById("bloodhound-workspace-switcher");
+    if (ws && typeof sidebar.insertBefore === "function") {
+      sidebar.insertBefore(el, ws);
+    } else {
+      sidebar.appendChild(el);
+    }
+    pill = el;
+    return pill;
+  }
+
+  function render(state) {
+    const doc = getDoc();
+    const host = ensurePill();
+    if (!host || !doc?.createElement || !state) {
+      return;
+    }
+    clearToastTimer();
+    const status = state.status || "idle";
+    host.setAttribute("data-status", status);
+
+    if (status === "idle" || (status === "up_to_date" && !showManualToast)) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+
+    const nodes = [];
+    const primary = doc.createElement("button");
+    primary.className = "bloodhound-update-btn";
+    primary.setAttribute("type", "button");
+
+    if (status === "checking") {
+      primary.textContent = "Checking for updates…";
+      nodes.push(primary);
+    } else if (status === "up_to_date") {
+      showManualToast = false;
+      primary.textContent = `Up to date (v${state.currentVersion || "0.1.0"})`;
+      nodes.push(primary);
+      hideToastTimer = setTimeoutFn(() => {
+        hideToastTimer = null;
+        if (pill) {
+          pill.hidden = true;
+        }
+      }, 4000);
+    } else if (status === "available") {
+      showManualToast = false;
+      primary.textContent = `Update v${state.availableVersion}`;
+      primary.addEventListener("click", () => updater?.downloadUpdate?.());
+      const dismiss = doc.createElement("button");
+      dismiss.className = "bloodhound-update-dismiss";
+      dismiss.setAttribute("type", "button");
+      dismiss.setAttribute("title", "Dismiss update");
+      dismiss.textContent = "×";
+      dismiss.addEventListener("click", (evt) => {
+        evt?.stopPropagation?.();
+        updater?.dismissUpdate?.();
+      });
+      nodes.push(primary, dismiss);
+    } else if (status === "downloading") {
+      const pct = Math.max(0, Math.min(100, Number(state.progress ?? 0)));
+      primary.textContent = `Updating… ${pct}%`;
+      const bar = doc.createElement("div");
+      bar.className = "bloodhound-update-progress";
+      bar.style.width = `${pct}%`;
+      nodes.push(primary, bar);
+    } else if (status === "ready") {
+      primary.textContent = "Restart to update";
+      primary.addEventListener("click", () => updater?.applyUpdateAndRestart?.());
+      nodes.push(primary);
+    } else if (status === "read_only") {
+      primary.textContent = "Move to Applications to update";
+      primary.addEventListener("click", () => {
+        if (state.releaseUrl) {
+          onOpenUrl(state.releaseUrl);
+        }
+      });
+      nodes.push(primary);
+    } else if (status === "error") {
+      primary.textContent = "Update failed — Retry";
+      primary.addEventListener("click", () => updater?.checkForUpdates?.({ force: true }));
+      nodes.push(primary);
+    } else {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+
+    host.hidden = false;
+    host.replaceChildren(...nodes);
+  }
+
+  return {
+    init() {
+      ensurePill();
+      if (updater?.subscribe) {
+        unsubscribe = updater.subscribe((st) => render(st));
+      }
+      if (updater?.getState) {
+        render(updater.getState());
+      }
+    },
+    notifyManualCheck() {
+      showManualToast = true;
+    },
+    destroy() {
+      clearToastTimer();
+      unsubscribe?.();
+      unsubscribe = null;
+      pill?.remove?.();
+      pill = null;
+    },
+  };
 }
 
 bootstrapInFirefox();
