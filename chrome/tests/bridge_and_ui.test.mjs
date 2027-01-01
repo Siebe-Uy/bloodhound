@@ -11,6 +11,7 @@ import {
 import {
   TAB_KEY_ATTR,
   createBloodhoundWorkspaces,
+  resetSharedReboundContainers,
 } from "../modules/BloodhoundWorkspaces.sys.mjs";
 import {
   MAX_SPLIT_PANES,
@@ -508,7 +509,8 @@ describe("BloodhoundBridge", () => {
 });
 
 describe("BloodhoundWorkspaces", () => {
-  it("BloodhoundWorkspaces recovers missing container and attaches orphaned tab", () => {
+  it("BloodhoundWorkspaces recovers missing container, shares rebind across windows, and selects target tab before hiding", () => {
+    resetSharedReboundContainers();
     const identities = new Map([[2, { userContextId: 2, name: "Existing" }]]);
     let nextCid = 12;
     const createdContainers = [];
@@ -580,7 +582,11 @@ describe("BloodhoundWorkspaces", () => {
     };
     const gBrowser = {
       tabs: [orphanedTab, essentialTab, workTab],
+      selectedTab: orphanedTab,
       hideTab: (tab) => {
+        if (tab === gBrowser.selectedTab) {
+          throw new Error("Firefox refuses to hide selectedTab");
+        }
         tab.hidden = true;
         hiddenTabs.push(tab);
       },
@@ -615,6 +621,18 @@ describe("BloodhoundWorkspaces", () => {
     assert.equal(manager.getContainerForWorkspace(2), 12);
     assert.equal(manager.getContainerForWorkspace(1), 0);
 
+    // Second window instance MUST reuse rebound container 12 without calling cis.create() again
+    const managerWin2 = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      contextualIdentityService: ContextualIdentityService,
+      sessionStore: SessionStore,
+      generateKey: () => `bh-key-${++counter}`,
+    });
+    const recoveredWin2 = managerWin2.reconcileContainers();
+    assert.equal(createdContainers.length, 1);
+    assert.equal(recoveredWin2.length, 0);
+    assert.equal(managerWin2.getContainerForWorkspace(2), 12);
+
     manager.reconcileWindowTabs(1, gBrowser);
 
     // Stable key persisted via SessionStore
@@ -634,28 +652,33 @@ describe("BloodhoundWorkspaces", () => {
     assert.ok(hiddenTabs.includes(workTab));
     assert.ok(shownTabs.includes(orphanedTab));
 
-    // Switch to Work (2): opens new tabs in live recovered container 12, essentialTab stays visible
+    // Switch to Work (2): must select workTab BEFORE hiding orphanedTab (otherwise hideTab throws)
     manager.switchWorkspace(1, 2, gBrowser);
+    assert.equal(gBrowser.selectedTab, workTab);
     assert.equal(essentialTab.hidden, false);
     assert.equal(workTab.hidden, false);
     assert.equal(orphanedTab.hidden, true);
 
     manager.openTabInActiveWorkspace(1, "https://work.example", gBrowser);
     assert.equal(addedTabs[0].opts.userContextId, 12);
+    resetSharedReboundContainers();
   });
 });
 
 describe("BloodhoundSplitView", () => {
-  it("BloodhoundSplitView enforces 4-pane cap and updates flex ratios", () => {
+  it("BloodhoundSplitView targets direct panel children, enforces 4-pane cap, and clamps ratios", () => {
     const tabpanels = new FakeElement("tabpanels", "tabbrowser-tabpanels");
     const doc = createFakeDocument({ "tabbrowser-tabpanels": tabpanels });
-    const panes = ["t1", "t2", "t3", "t4", "t5"].map((k) => {
-      const el = new FakeElement("browser");
-      el.id = `browser-${k}`;
-      tabpanels.appendChild(el);
-      return [k, el];
+    const panelEntries = ["t1", "t2", "t3", "t4", "t5"].map((k) => {
+      const panel = new FakeElement("vbox", `panel-${k}`);
+      const wrapper = new FakeElement("hbox", `wrapper-${k}`);
+      const browser = new FakeElement("browser", `browser-${k}`);
+      wrapper.appendChild(browser);
+      panel.appendChild(wrapper);
+      tabpanels.appendChild(panel);
+      return [k, { panel, browser }];
     });
-    const paneMap = new Map(panes);
+    const paneMap = new Map(panelEntries);
 
     const mutateCalls = [];
     const mockBridge = {
@@ -672,7 +695,8 @@ describe("BloodhoundSplitView", () => {
     const split = createBloodhoundSplitView({
       bridge: mockBridge,
       document: doc,
-      getPaneElement: (key) => paneMap.get(key) ?? null,
+      getPaneElement: (key) => paneMap.get(key)?.panel ?? null,
+      getFocusElement: (key) => paneMap.get(key)?.browser ?? null,
     });
 
     assert.equal(MAX_SPLIT_PANES, 4);
@@ -682,6 +706,15 @@ describe("BloodhoundSplitView", () => {
     assert.equal(tabpanels.classList.contains(SPLIT_ACTIVE_CLASS), true);
     assert.equal(tabpanels.getAttribute("data-bloodhound-split-count"), "2");
     assert.equal(tabpanels.querySelectorAll(`.${SPLIT_DIVIDER_CLASS}`).length, 1);
+    assert.equal(paneMap.get("t1").panel.getAttribute("data-bloodhound-split-pane"), "true");
+    assert.equal(paneMap.get("t1").browser.hasAttribute("data-bloodhound-split-pane"), false);
+
+    // Extreme ratio clamps iteratively to MIN_PANE_RATIO = 0.1 matching core/src/state.blood
+    const clamped = split.resizePanes([0.01, 0.99]);
+    assert.equal(clamped.ok, true);
+    assert.deepEqual(clamped.ratios, [0.1, 0.9]);
+    assert.equal(paneMap.get("t1").panel.style.flex, "0.1 1 0%");
+    assert.equal(paneMap.get("t2").panel.style.flex, "0.9 1 0%");
 
     // Reject duplicate tab
     assert.equal(split.addPane("t2").code, BH_ERR.DUPLICATE_TAB);
@@ -702,17 +735,17 @@ describe("BloodhoundSplitView", () => {
     assert.equal(split.resizePanes([0.5, 0.5]).code, BH_ERR.INVALID_RATIO);
     assert.equal(split.resizePanes([0, 1, 1, 1]).code, BH_ERR.INVALID_RATIO);
 
-    // Valid ratios update flex styles (normalized)
+    // Valid ratios update direct panel flex styles (normalized)
     const resized = split.resizePanes([2, 1, 1, 1]);
     assert.equal(resized.ok, true);
-    assert.equal(paneMap.get("t1").style.flex, "0.4 1 0%");
-    assert.equal(paneMap.get("t2").style.flex, "0.2 1 0%");
+    assert.equal(paneMap.get("t1").panel.style.flex, "0.4 1 0%");
+    assert.equal(paneMap.get("t2").panel.style.flex, "0.2 1 0%");
 
-    // Focus keeps active pane attribute & focuses native <browser>
+    // Focus marks the direct panel child and focuses nested native <browser>
     split.focusPane("t3");
-    assert.equal(paneMap.get("t3").getAttribute("data-bloodhound-split-focused"), "true");
-    assert.equal(paneMap.get("t3").focused, true);
-    assert.equal(paneMap.get("t1").hasAttribute("data-bloodhound-split-focused"), false);
+    assert.equal(paneMap.get("t3").panel.getAttribute("data-bloodhound-split-focused"), "true");
+    assert.equal(paneMap.get("t3").browser.focused, true);
+    assert.equal(paneMap.get("t1").panel.hasAttribute("data-bloodhound-split-focused"), false);
 
     // Remove down to 2 panes keeps split active
     assert.equal(split.removePane("t4").ok, true);
@@ -725,8 +758,8 @@ describe("BloodhoundSplitView", () => {
     assert.equal(tabpanels.classList.contains(SPLIT_ACTIVE_CLASS), false);
     assert.equal(tabpanels.hasAttribute("data-bloodhound-split-count"), false);
     assert.equal(tabpanels.querySelectorAll(`.${SPLIT_DIVIDER_CLASS}`).length, 0);
-    assert.equal(paneMap.get("t1").style.flex, "");
-    assert.equal(paneMap.get("t1").hasAttribute("data-bloodhound-split-pane"), false);
+    assert.equal(paneMap.get("t1").panel.style.flex, "");
+    assert.equal(paneMap.get("t1").panel.hasAttribute("data-bloodhound-split-pane"), false);
     assert.ok(mutateCalls.some((c) => c.op.op === "resize"));
   });
 });
@@ -803,10 +836,11 @@ describe("BloodhoundSuspender", () => {
 });
 
 describe("bloodhound-sidebar controller", () => {
-  it("handles compact auto-hide, popup pinning, workspace switching, and Cmd+K quick-switcher", () => {
+  it("handles compact auto-hide, popup pinning, essentials, pinned tabs, workspace switching, and Cmd+K quick-switcher", () => {
     const sidebar = new FakeElement("vbox", "bloodhound-sidebar");
     const edge = new FakeElement("hbox", "bloodhound-sidebar-edge");
     const essentials = new FakeElement("hbox", "bloodhound-essentials");
+    const pinnedTabs = new FakeElement("vbox", "bloodhound-pinned-tabs");
     const workspaceSwitcher = new FakeElement("hbox", "bloodhound-workspace-switcher");
     const quickSwitcher = new FakeElement("vbox", "bloodhound-quick-switcher");
     quickSwitcher.hidden = true;
@@ -817,6 +851,7 @@ describe("bloodhound-sidebar controller", () => {
       "bloodhound-sidebar": sidebar,
       "bloodhound-sidebar-edge": edge,
       "bloodhound-essentials": essentials,
+      "bloodhound-pinned-tabs": pinnedTabs,
       "bloodhound-workspace-switcher": workspaceSwitcher,
       "bloodhound-quick-switcher": quickSwitcher,
       "bloodhound-quick-switcher-input": quickInput,
@@ -872,9 +907,28 @@ describe("bloodhound-sidebar controller", () => {
     win.dispatchEvent({ type: "keydown", metaKey: true, shiftKey: true, key: "S" });
     assert.equal(sidebar.getAttribute("data-revealed"), "true");
 
-    // Essentials and workspace switcher render
+    // Essentials, pinned tabs, and workspace switcher render
     controller.renderEssentials([{ key: "e1", title: "Mail", url: "https://mail" }]);
     assert.equal(essentials.children.length, 1);
+
+    const selectedPinned = [];
+    const unpinned = [];
+    controller.renderPinnedTabs(
+      [{ key: "p1", title: "Spec", url: "https://spec.example" }],
+      {
+        onSelect: (tab) => selectedPinned.push(tab.key),
+        onUnpin: (tab) => unpinned.push(tab.key),
+      }
+    );
+    assert.equal(pinnedTabs.children.length, 1);
+    const pinnedSelectBtn = pinnedTabs.children[0].children[0];
+    const pinnedUnpinBtn = pinnedTabs.children[0].children[1];
+    assert.equal(pinnedSelectBtn.getAttribute("data-tab-key"), "p1");
+    pinnedSelectBtn.dispatchEvent({ type: "click" });
+    pinnedUnpinBtn.dispatchEvent({ type: "click" });
+    assert.deepEqual(selectedPinned, ["p1"]);
+    assert.deepEqual(unpinned, ["p1"]);
+
     controller.renderWorkspaces(1);
     assert.equal(workspaceSwitcher.children.length, 2);
     workspaceSwitcher.children[1].dispatchEvent({ type: "click" });

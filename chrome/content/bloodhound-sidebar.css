@@ -105,6 +105,45 @@
   gap: 2px;
 }
 
+.bloodhound-pinned-tab-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bloodhound-pinned-tab-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bh-fg);
+  font-size: 12px;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bloodhound-pinned-tab-item:hover {
+  background: var(--bh-surface-hover);
+}
+
+.bloodhound-pinned-tab-unpin {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--bh-fg);
+  cursor: pointer;
+}
+
+.bloodhound-pinned-tab-unpin:hover {
+  background: var(--bh-surface-hover);
+}
+
 #bloodhound-tab-list {
   flex: 1 1 auto;
   overflow-y: auto;

@@ -12,17 +12,54 @@ function normalizeRatios(ratios) {
   if (!Array.isArray(ratios) || ratios.length === 0) {
     return null;
   }
-  let sum = 0;
+  const n = ratios.length;
+  let total = 0;
   for (const r of ratios) {
     if (typeof r !== "number" || !Number.isFinite(r) || r <= 0) {
       return null;
     }
-    sum += r;
+    total += r;
   }
-  if (sum <= 0) {
+  if (!Number.isFinite(total) || total <= 0 || n * MIN_PANE_RATIO > 1) {
     return null;
   }
-  return ratios.map((r) => Number((r / sum).toFixed(4)));
+  // Iterative clamp matching core/src/state.blood::normalize_ratios so UI flex ratios stay synced.
+  const base = ratios.map((r) => r / total);
+  const out = [...base];
+  const clamped = Array.from({ length: n }, () => false);
+  while (true) {
+    let clampedCount = 0;
+    let freeSum = 0;
+    for (let i = 0; i < n; i += 1) {
+      if (clamped[i]) {
+        clampedCount += 1;
+      } else {
+        freeSum += base[i];
+      }
+    }
+    const remaining = 1 - clampedCount * MIN_PANE_RATIO;
+    if (remaining <= 0 || freeSum <= 0) {
+      break;
+    }
+    const scale = remaining / freeSum;
+    let changed = false;
+    for (let i = 0; i < n; i += 1) {
+      if (!clamped[i]) {
+        const scaled = base[i] * scale;
+        if (scaled < MIN_PANE_RATIO) {
+          out[i] = MIN_PANE_RATIO;
+          clamped[i] = true;
+          changed = true;
+        } else {
+          out[i] = scaled;
+        }
+      }
+    }
+    if (!changed) {
+      break;
+    }
+  }
+  return out.map((r) => Number(r.toFixed(4)));
 }
 
 function equalRatios(count) {
@@ -37,6 +74,7 @@ export function createBloodhoundSplitView(deps = {}) {
   const bridge = deps.bridge ?? null;
   const getDoc = () => deps.document ?? globalThis.document ?? null;
   const getPaneElement = deps.getPaneElement ?? (() => null);
+  const getFocusElement = deps.getFocusElement ?? getPaneElement;
 
   let state = {
     windowId: 1,
@@ -156,7 +194,7 @@ export function createBloodhoundSplitView(deps = {}) {
         el.removeAttribute?.("data-bloodhound-split-focused");
       }
 
-      if (i < state.panes.length - 1 && doc?.createElement) {
+      if (i < state.panes.length - 1 && doc?.createElement && el.parentNode === container) {
         const divider = doc.createElement("div");
         divider.className = SPLIT_DIVIDER_CLASS;
         divider.setAttribute?.("role", "separator");
@@ -340,7 +378,8 @@ export function createBloodhoundSplitView(deps = {}) {
         }
         if (key === tabKey) {
           el.setAttribute?.("data-bloodhound-split-focused", "true");
-          el.focus?.();
+          const focusEl = getFocusElement(key) ?? el;
+          focusEl.focus?.();
         } else {
           el.removeAttribute?.("data-bloodhound-split-focused");
         }

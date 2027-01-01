@@ -4,6 +4,7 @@
 export const SIDEBAR_COMPACT_PREF = "bloodhound.sidebar.compactMode";
 
 const SEARCH_LIMIT = 20;
+let quitObserverRegistered = false;
 
 function defaultGetBoolPref(name, fallback) {
   const prefs = globalThis.Services?.prefs;
@@ -208,6 +209,49 @@ export function createSidebarController(deps = {}) {
       }
     },
 
+    renderPinnedTabs(pinnedTabs = [], { onSelect, onUnpin } = {}) {
+      const container = el("bloodhound-pinned-tabs");
+      const doc = getDoc();
+      if (!container || !doc?.createElement) {
+        return;
+      }
+      const rows = pinnedTabs.map((tab) => {
+        const row = doc.createElement("div");
+        row.className = "bloodhound-pinned-tab-row";
+
+        const selectBtn = doc.createElement("button");
+        selectBtn.className = "bloodhound-pinned-tab-item";
+        selectBtn.setAttribute?.("type", "button");
+        selectBtn.setAttribute?.("data-tab-key", tab.key ?? "");
+        selectBtn.setAttribute?.("title", tab.title || tab.url || "");
+        selectBtn.textContent = tab.title || tab.url || tab.key || "";
+        selectBtn.addEventListener?.("click", () => onSelect?.(tab));
+        row.appendChild(selectBtn);
+
+        if (typeof onUnpin === "function") {
+          const unpinBtn = doc.createElement("button");
+          unpinBtn.className = "bloodhound-pinned-tab-unpin";
+          unpinBtn.setAttribute?.("type", "button");
+          unpinBtn.setAttribute?.(
+            "aria-label",
+            `Unpin ${tab.title || tab.url || tab.key || "tab"}`
+          );
+          unpinBtn.textContent = "×";
+          unpinBtn.addEventListener?.("click", () => onUnpin(tab));
+          row.appendChild(unpinBtn);
+        }
+
+        return row;
+      });
+      if (typeof container.replaceChildren === "function") {
+        container.replaceChildren(...rows);
+      } else {
+        for (const row of rows) {
+          container.appendChild(row);
+        }
+      }
+    },
+
     renderWorkspaces(activeWorkspaceId) {
       const bar = el("bloodhound-workspace-switcher");
       const doc = getDoc();
@@ -365,6 +409,28 @@ function bootstrapInFirefox() {
         BloodhoundBridge.init();
       }
 
+      if (!quitObserverRegistered && globalThis.Services?.obs?.addObserver) {
+        const quitObserver = {
+          observe(_subject, topic) {
+            if (topic === "quit-application-granted") {
+              try {
+                BloodhoundBridge.saveState();
+              } finally {
+                BloodhoundBridge.shutdown();
+                try {
+                  globalThis.Services.obs.removeObserver(quitObserver, topic);
+                } catch {
+                  // Ignore removal errors during final shutdown.
+                }
+                quitObserverRegistered = false;
+              }
+            }
+          },
+        };
+        globalThis.Services.obs.addObserver(quitObserver, "quit-application-granted");
+        quitObserverRegistered = true;
+      }
+
       const windowId =
         globalThis.window?.windowUtils?.outerWindowID ??
         globalThis.window?.docShell?.outerWindowID ??
@@ -372,7 +438,13 @@ function bootstrapInFirefox() {
       const workspaces = createBloodhoundWorkspaces({ bridge: BloodhoundBridge });
       const splitView = createBloodhoundSplitView({
         bridge: BloodhoundBridge,
-        getPaneElement: (key) =>
+        getPaneElement: (key) => {
+          const tab = workspaces.findTabByKey(globalThis.gBrowser, key);
+          return tab?.linkedPanel
+            ? globalThis.document.getElementById(tab.linkedPanel)
+            : null;
+        },
+        getFocusElement: (key) =>
           workspaces.findTabByKey(globalThis.gBrowser, key)?.linkedBrowser ?? null,
       });
       const suspender = createBloodhoundSuspender({
@@ -380,11 +452,60 @@ function bootstrapInFirefox() {
         findTabByKey: (key) => workspaces.findTabByKey(globalThis.gBrowser, key),
       });
 
+      const isEssentialTab = (tab) =>
+        Boolean(
+          tab?.essential ||
+            tab?.hasAttribute?.("bloodhound-essential") ||
+            tab?.getAttribute?.("data-bloodhound-essential") === "true"
+        );
+
+      const renderSidebarSections = (activeWsId) => {
+        const tabs = globalThis.gBrowser?.tabs ?? [];
+        const essentials = [];
+        const pinned = [];
+        for (const tab of tabs) {
+          const key = workspaces.getTabKey(tab);
+          if (!key) {
+            continue;
+          }
+          const entry = {
+            key,
+            title: tab.label ?? "",
+            url: tab.linkedBrowser?.currentURI?.spec ?? "",
+            tab,
+          };
+          if (isEssentialTab(tab)) {
+            essentials.push(entry);
+          } else if (tab.pinned) {
+            const cid = Number(tab.getAttribute?.("usercontextid") ?? tab.userContextId ?? 0);
+            if (workspaces.getWorkspaceForContainer(cid) === activeWsId) {
+              pinned.push(entry);
+            }
+          }
+        }
+        controller.renderEssentials(essentials);
+        controller.renderPinnedTabs(pinned, {
+          onSelect: (item) => {
+            if (item.tab) {
+              globalThis.gBrowser.selectedTab = item.tab;
+            }
+          },
+          onUnpin: (item) => {
+            if (item.tab) {
+              globalThis.gBrowser.unpinTab?.(item.tab);
+              workspaces.syncTab(item.tab, windowId);
+              renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+            }
+          },
+        });
+        controller.renderWorkspaces(activeWsId);
+      };
+
       const controller = createSidebarController({
         bridge: BloodhoundBridge,
         onSwitchWorkspace: (id) => {
           workspaces.switchWorkspace(windowId, id, globalThis.gBrowser);
-          controller.renderWorkspaces(id);
+          renderSidebarSections(id);
         },
         onOpenEssential: (item) => {
           const tab = workspaces.findTabByKey(globalThis.gBrowser, item.key);
@@ -396,7 +517,7 @@ function bootstrapInFirefox() {
           if (item.kind === "workspace") {
             const wsId = Number(item.id_or_key);
             workspaces.switchWorkspace(windowId, wsId, globalThis.gBrowser);
-            controller.renderWorkspaces(wsId);
+            renderSidebarSections(wsId);
             return;
           }
           const tab = workspaces.findTabByKey(globalThis.gBrowser, item.id_or_key);
@@ -409,7 +530,7 @@ function bootstrapInFirefox() {
       workspaces.reconcileContainers();
       workspaces.reconcileWindowTabs(windowId, globalThis.gBrowser);
       controller.init();
-      controller.renderWorkspaces(workspaces.getActiveWorkspaceId(windowId));
+      renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
       suspender.start();
 
       globalThis.BloodhoundUI = {

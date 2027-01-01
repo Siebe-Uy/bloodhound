@@ -6,6 +6,13 @@ export const TAB_KEY_ATTR = "bloodhound-tab-key";
 const DEFAULT_ICON = "fingerprint";
 const DEFAULT_COLOR = "blue";
 
+// Process-wide rebind cache shared across browser windows (workspaceId -> { oldCid, newCid }).
+const sharedReboundContainers = new Map();
+
+export function resetSharedReboundContainers() {
+  sharedReboundContainers.clear();
+}
+
 function getDefaultContextualIdentityService() {
   return globalThis.ContextualIdentityService ?? null;
 }
@@ -69,6 +76,7 @@ export function createBloodhoundWorkspaces(deps = {}) {
     deps.contextualIdentityService ?? getDefaultContextualIdentityService();
   const getSS = () => deps.sessionStore ?? getDefaultSessionStore();
   const generateKey = deps.generateKey ?? defaultGenerateKey;
+  const reboundContainers = deps.reboundContainers ?? sharedReboundContainers;
 
   const workspacesById = new Map();
   // Maps workspaceId -> live Firefox userContextId (may differ from core id if recreated)
@@ -100,12 +108,20 @@ export function createBloodhoundWorkspaces(deps = {}) {
     }
 
     defaultWorkspaceId = list[0].id;
+    const cis = getCIS();
     for (const ws of list) {
       workspacesById.set(ws.id, ws);
-      const cid = Number(ws.user_context_id ?? 0);
-      wsToLiveCid.set(ws.id, cid);
-      if (!liveCidToWs.has(cid)) {
-        liveCidToWs.set(cid, ws.id);
+      const oldCid = Number(ws.user_context_id ?? 0);
+      const cached = oldCid > 0 ? reboundContainers.get(ws.id) : null;
+      const liveCid =
+        cached &&
+        cached.oldCid === oldCid &&
+        (!cis?.getPublicIdentityFromId || cis.getPublicIdentityFromId(cached.newCid))
+          ? cached.newCid
+          : oldCid;
+      wsToLiveCid.set(ws.id, liveCid);
+      if (!liveCidToWs.has(liveCid)) {
+        liveCidToWs.set(liveCid, ws.id);
       }
     }
     return list;
@@ -166,8 +182,16 @@ export function createBloodhoundWorkspaces(deps = {}) {
         if (oldCid === 0) {
           continue;
         }
+        const cached = reboundContainers.get(ws.id);
+        if (cached && cached.oldCid === oldCid && cis.getPublicIdentityFromId?.(cached.newCid)) {
+          liveCidToWs.delete(oldCid);
+          wsToLiveCid.set(ws.id, cached.newCid);
+          liveCidToWs.set(cached.newCid, ws.id);
+          continue;
+        }
         const existing = cis.getPublicIdentityFromId?.(oldCid);
         if (existing) {
+          reboundContainers.delete(ws.id);
           continue;
         }
         const created = cis.create?.(
@@ -177,6 +201,7 @@ export function createBloodhoundWorkspaces(deps = {}) {
         );
         if (created && Number.isFinite(Number(created.userContextId))) {
           const newCid = Number(created.userContextId);
+          reboundContainers.set(ws.id, { oldCid, newCid });
           liveCidToWs.delete(oldCid);
           wsToLiveCid.set(ws.id, newCid);
           liveCidToWs.set(newCid, ws.id);
@@ -269,6 +294,7 @@ export function createBloodhoundWorkspaces(deps = {}) {
 
     applyVisibility(gBrowser, activeWorkspaceId) {
       const tabs = gBrowser?.tabs ?? [];
+      const toHide = [];
       for (const tab of tabs) {
         if (isTabEssential(tab)) {
           setTabVisibility(gBrowser, tab, true);
@@ -279,7 +305,14 @@ export function createBloodhoundWorkspaces(deps = {}) {
           tabWorkspaceByKey.get(key) ??
           liveCidToWs.get(getTabContainerId(tab)) ??
           defaultWorkspaceId;
-        setTabVisibility(gBrowser, tab, wsId === activeWorkspaceId);
+        if (wsId === activeWorkspaceId) {
+          setTabVisibility(gBrowser, tab, true);
+        } else {
+          toHide.push(tab);
+        }
+      }
+      for (const tab of toHide) {
+        setTabVisibility(gBrowser, tab, false);
       }
     },
 
@@ -293,6 +326,32 @@ export function createBloodhoundWorkspaces(deps = {}) {
       activeWorkspaceByWindow.set(windowId, targetId);
       const snapshot = bridge?.switchWorkspace?.(windowId, targetId) ?? null;
       if (gBrowser) {
+        const tabs = gBrowser.tabs ?? [];
+        const selected = gBrowser.selectedTab;
+        const selectedKey = selected ? manager.getTabKey(selected) : "";
+        const selectedWsId = selected
+          ? (tabWorkspaceByKey.get(selectedKey) ??
+            liveCidToWs.get(getTabContainerId(selected)) ??
+            defaultWorkspaceId)
+          : targetId;
+        // Firefox refuses to hide gBrowser.selectedTab, so move selection into targetId first.
+        if (selected && !isTabEssential(selected) && selectedWsId !== targetId) {
+          const targetTab = tabs.find((tab) => {
+            if (isTabEssential(tab)) {
+              return false;
+            }
+            const key = manager.getTabKey(tab);
+            const wsId =
+              tabWorkspaceByKey.get(key) ??
+              liveCidToWs.get(getTabContainerId(tab)) ??
+              defaultWorkspaceId;
+            return wsId === targetId;
+          });
+          if (targetTab) {
+            setTabVisibility(gBrowser, targetTab, true);
+            gBrowser.selectedTab = targetTab;
+          }
+        }
         manager.applyVisibility(gBrowser, targetId);
       }
       return { workspaceId: targetId, snapshot };
