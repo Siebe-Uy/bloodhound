@@ -6,6 +6,7 @@ import {
   parseSemver,
   isNewerVersion,
   parseSha256Sums,
+  resolvePlatformInfo,
   selectReleaseAssets,
   createBloodhoundUpdater,
   getSharedBloodhoundUpdater,
@@ -454,6 +455,168 @@ test("release.html_url enforces https://, downloadUpdate guards read_only/re-ent
   const a = getSharedBloodhoundUpdater({ prefs: createMemoryPrefs() });
   const b = getSharedBloodhoundUpdater({ prefs: createMemoryPrefs() });
   assert.equal(a, b);
+});
+
+test("resolvePlatformInfo and selectReleaseAssets support macOS, Linux (.tar.gz / .AppImage), and Windows (.zip)", () => {
+  assert.deepEqual(resolvePlatformInfo({ os: "Darwin", abi: "aarch64-gcc3" }), {
+    os: "macos",
+    arch: "arm64",
+    format: "tar.gz",
+    appImagePath: "",
+  });
+  assert.deepEqual(resolvePlatformInfo({ os: "Linux", abi: "x86_64-gcc3" }), {
+    os: "linux",
+    arch: "x86_64",
+    format: "tar.gz",
+    appImagePath: "",
+  });
+  assert.deepEqual(
+    resolvePlatformInfo({ os: "Linux", abi: "aarch64-gcc3", appImagePath: "/home/u/Bloodhound.AppImage" }),
+    {
+      os: "linux",
+      arch: "arm64",
+      format: "AppImage",
+      appImagePath: "/home/u/Bloodhound.AppImage",
+    }
+  );
+  assert.deepEqual(resolvePlatformInfo({ os: "WINNT", abi: "x86_64-msvc" }), {
+    os: "windows",
+    arch: "x86_64",
+    format: "zip",
+    appImagePath: "",
+  });
+  assert.deepEqual(resolvePlatformInfo({ os: "WINNT", abi: "aarch64-msvc" }), {
+    os: "windows",
+    arch: "arm64",
+    format: "zip",
+    appImagePath: "",
+  });
+
+  const multiRelease = {
+    tag_name: "v0.2.0",
+    html_url: "https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.2.0",
+    assets: [
+      { name: "Bloodhound-0.2.0-macos-arm64.tar.gz", browser_download_url: "https://example.com/mac.tar.gz" },
+      { name: "Bloodhound-0.2.0-linux-x86_64.tar.gz", browser_download_url: "https://example.com/lin-x64.tar.gz" },
+      { name: "Bloodhound-0.2.0-linux-arm64.AppImage", browser_download_url: "https://example.com/lin-arm.AppImage" },
+      { name: "Bloodhound-0.2.0-windows-x86_64.zip", browser_download_url: "https://example.com/win-x64.zip" },
+      { name: "Bloodhound-0.2.0-windows-arm64.zip", browser_download_url: "https://example.com/win-arm.zip" },
+      { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/SHA256SUMS.txt" },
+    ],
+  };
+
+  assert.equal(
+    selectReleaseAssets(multiRelease, "0.2.0", { os: "linux", arch: "x86_64", format: "tar.gz" })?.archiveName,
+    "Bloodhound-0.2.0-linux-x86_64.tar.gz"
+  );
+  assert.equal(
+    selectReleaseAssets(multiRelease, "0.2.0", { os: "linux", arch: "arm64", format: "AppImage" })?.archiveName,
+    "Bloodhound-0.2.0-linux-arm64.AppImage"
+  );
+  assert.equal(
+    selectReleaseAssets(multiRelease, "0.2.0", { os: "windows", arch: "x86_64", format: "zip" })?.archiveName,
+    "Bloodhound-0.2.0-windows-x86_64.zip"
+  );
+  assert.equal(
+    selectReleaseAssets(multiRelease, "0.2.0", { os: "windows", arch: "arm64", format: "zip" })?.archiveName,
+    "Bloodhound-0.2.0-windows-arm64.zip"
+  );
+});
+
+test("Linux AppImage update skips extraction and spawns appimage swap; Windows zip extracts and spawns windows swap", async () => {
+  const sha = "d".repeat(64);
+  let extractCalls = 0;
+  const spawned = [];
+  const aiPlatform = { os: "linux", arch: "x86_64", format: "AppImage", appImagePath: "/home/u/Bloodhound.AppImage" };
+  const aiRelease = {
+    tag_name: "v0.2.0",
+    html_url: "https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.2.0",
+    assets: [
+      { name: "Bloodhound-0.2.0-linux-x86_64.AppImage", browser_download_url: "https://example.com/Bloodhound.AppImage" },
+      { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/SHA256SUMS.txt" },
+    ],
+  };
+
+  const aiUpdater = createBloodhoundUpdater({
+    platform: aiPlatform,
+    prefs: createMemoryPrefs({ [UPDATER_PREFS.APP_VERSION]: "0.1.0", [UPDATER_PREFS.ENABLED]: true }),
+    fetchFn: async (url) => {
+      if (url.endsWith("releases/latest")) {
+        return { status: 200, ok: true, headers: new Map(), json: async () => aiRelease };
+      }
+      return {
+        status: 200,
+        ok: true,
+        headers: new Map(),
+        text: async () => `${sha}  Bloodhound-0.2.0-linux-x86_64.AppImage\n`,
+      };
+    },
+    resolveCurrentAppBundle: () => ({ appPath: "/home/u/Bloodhound.AppImage", writable: true }),
+    getCacheDir: () => "/home/u/.cache/bloodhound/updates",
+    makeDir: async () => {},
+    pathExists: async (p) => p.endsWith(".AppImage"),
+    downloadAndHashFile: async () => sha,
+    extractArchive: async () => {
+      extractCalls += 1;
+    },
+    getPid: () => 5555,
+    spawnSwapHelper: async (args) => spawned.push(args),
+    quitApp: () => {},
+  });
+
+  await aiUpdater.checkForUpdates({ force: true });
+  await aiUpdater.downloadUpdate();
+  assert.equal(aiUpdater.getState().status, "ready");
+  assert.equal(extractCalls, 0);
+  await aiUpdater.applyUpdateAndRestart();
+  assert.equal(spawned[0].mode, "appimage");
+  assert.equal(spawned[0].targetApp, "/home/u/Bloodhound.AppImage");
+
+  // Windows .zip flow
+  const winPlatform = { os: "windows", arch: "x86_64", format: "zip", appImagePath: "" };
+  const winRelease = {
+    tag_name: "v0.2.0",
+    html_url: "https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.2.0",
+    assets: [
+      { name: "Bloodhound-0.2.0-windows-x86_64.zip", browser_download_url: "https://example.com/Bloodhound.zip" },
+      { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/SHA256SUMS.txt" },
+    ],
+  };
+  let winExtractCalls = 0;
+  const winSpawned = [];
+  const winUpdater = createBloodhoundUpdater({
+    platform: winPlatform,
+    prefs: createMemoryPrefs({ [UPDATER_PREFS.APP_VERSION]: "0.1.0", [UPDATER_PREFS.ENABLED]: true }),
+    fetchFn: async (url) => {
+      if (url.endsWith("releases/latest")) {
+        return { status: 200, ok: true, headers: new Map(), json: async () => winRelease };
+      }
+      return {
+        status: 200,
+        ok: true,
+        headers: new Map(),
+        text: async () => `${sha}  Bloodhound-0.2.0-windows-x86_64.zip\n`,
+      };
+    },
+    resolveCurrentAppBundle: () => ({ appPath: "C:\\Users\\u\\AppData\\Local\\Programs\\Bloodhound", writable: true }),
+    getCacheDir: () => "C:\\Users\\u\\AppData\\Local\\Bloodhound\\updates",
+    makeDir: async () => {},
+    pathExists: async (p) => p.endsWith("Bloodhound"),
+    downloadAndHashFile: async () => sha,
+    extractArchive: async () => {
+      winExtractCalls += 1;
+    },
+    getPid: () => 7777,
+    spawnSwapHelper: async (args) => winSpawned.push(args),
+    quitApp: () => {},
+  });
+
+  await winUpdater.checkForUpdates({ force: true });
+  await winUpdater.downloadUpdate();
+  assert.equal(winUpdater.getState().status, "ready");
+  assert.equal(winExtractCalls, 1);
+  await winUpdater.applyUpdateAndRestart();
+  assert.equal(winSpawned[0].platform.os, "windows");
 });
 
 function createFakeDom() {

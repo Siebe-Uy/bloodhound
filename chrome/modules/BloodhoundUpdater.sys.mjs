@@ -67,9 +67,24 @@ export function parseSha256Sums(text, filename) {
   return null;
 }
 
-export function selectReleaseAssets(release, version) {
+export function resolvePlatformInfo(deps = {}) {
+  const rawOs = deps.os ?? globalThis.Services?.appinfo?.OS ?? "Darwin";
+  const rawAbi = String(deps.abi ?? globalThis.Services?.appinfo?.XPCOMABI ?? "aarch64-gcc3").toLowerCase();
+  const os = rawOs === "Linux" ? "linux" : rawOs === "WINNT" ? "windows" : "macos";
+  const arch = rawAbi.startsWith("aarch64") || rawAbi.startsWith("arm64") ? "arm64" : "x86_64";
+  const appImagePath =
+    os === "linux"
+      ? String(deps.appImagePath ?? globalThis.Services?.env?.get?.("APPIMAGE") ?? "").trim()
+      : "";
+  const format =
+    os === "windows" ? "zip" : os === "linux" && appImagePath ? "AppImage" : "tar.gz";
+  return { os, arch, format, appImagePath };
+}
+
+export function selectReleaseAssets(release, version, platform = null) {
+  const p = platform ?? { os: "macos", arch: "arm64", format: "tar.gz" };
   const assets = Array.isArray(release?.assets) ? release.assets : [];
-  const archiveName = `Bloodhound-${version}-macos-arm64.tar.gz`;
+  const archiveName = `Bloodhound-${version}-${p.os}-${p.arch}.${p.format}`;
   const archive = assets.find((a) => a?.name === archiveName);
   const checksums = assets.find((a) => a?.name === "SHA256SUMS.txt");
   const archiveUrl = String(archive?.browser_download_url ?? "");
@@ -128,34 +143,76 @@ function defaultPrefsAdapter() {
   };
 }
 
-function defaultResolveCurrentAppBundle() {
+function defaultResolveCurrentAppBundle(platform) {
   const Services = globalThis.Services;
   const Ci = globalThis.Ci;
+  const Cc = globalThis.Cc;
   if (!Services?.dirsvc || !Ci?.nsIFile) {
     return { appPath: "", writable: false, reason: "unavailable" };
   }
+  if (platform.os === "linux" && platform.format === "AppImage" && platform.appImagePath) {
+    const aiFile = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+    aiFile.initWithPath(platform.appImagePath);
+    const writable = Boolean(aiFile.parent?.isWritable?.());
+    return {
+      appPath: aiFile.path,
+      writable,
+      reason: writable ? "ok" : "parent_not_writable",
+    };
+  }
+
   let file = Services.dirsvc.get("XREExeF", Ci.nsIFile);
-  while (file && !file.leafName.endsWith(".app")) {
-    file = file.parent;
+  if (platform.os === "macos") {
+    while (file && !file.leafName.endsWith(".app")) {
+      file = file.parent;
+    }
+    if (!file || !file.leafName.endsWith(".app")) {
+      return { appPath: "", writable: false, reason: "not_in_app_bundle" };
+    }
+    const appPath = file.path;
+    if (appPath.startsWith("/Volumes/") || appPath.includes("/AppTranslocation/")) {
+      return { appPath, writable: false, reason: "read_only_volume" };
+    }
+    const parentWritable = Boolean(file.parent?.isWritable?.());
+    return {
+      appPath,
+      writable: parentWritable,
+      reason: parentWritable ? "ok" : "parent_not_writable",
+    };
   }
-  if (!file || !file.leafName.endsWith(".app")) {
-    return { appPath: "", writable: false, reason: "not_in_app_bundle" };
+
+  // Linux portable directory or Windows install directory
+  const installDir = file?.parent;
+  if (!installDir) {
+    return { appPath: "", writable: false, reason: "not_in_install_dir" };
   }
-  const appPath = file.path;
-  if (appPath.startsWith("/Volumes/")) {
-    return { appPath, writable: false, reason: "read_only_volume" };
-  }
-  const parentWritable = Boolean(file.parent?.isWritable?.());
+  const appPath = installDir.path;
+  const writable = Boolean(installDir.isWritable?.() && installDir.parent?.isWritable?.());
   return {
     appPath,
-    writable: parentWritable,
-    reason: parentWritable ? "ok" : "parent_not_writable",
+    writable,
+    reason: writable ? "ok" : "parent_not_writable",
   };
 }
 
-function defaultGetCacheDir() {
+function defaultGetCacheDir(platform) {
   const Services = globalThis.Services;
   const Ci = globalThis.Ci;
+  if (platform.os === "windows") {
+    const localAppData =
+      Services?.env?.get?.("LOCALAPPDATA") ||
+      Services?.dirsvc?.get?.("LocalAppData", Ci?.nsIFile)?.path ||
+      "C:\\Temp";
+    return `${localAppData}\\Bloodhound\\updates`;
+  }
+  if (platform.os === "linux") {
+    const xdgCache = Services?.env?.get?.("XDG_CACHE_HOME");
+    if (xdgCache) {
+      return `${xdgCache}/bloodhound/updates`;
+    }
+    const home = Services?.dirsvc?.get?.("Home", Ci?.nsIFile)?.path ?? "/tmp";
+    return `${home}/.cache/bloodhound/updates`;
+  }
   const home = Services?.dirsvc?.get?.("Home", Ci?.nsIFile)?.path ?? "/tmp";
   return `${home}/Library/Caches/Bloodhound/updates`;
 }
@@ -241,17 +298,27 @@ async function defaultDownloadAndHashFile(url, destPath, onProgress) {
   return binaryStringToHex(hash.finish(false));
 }
 
-async function defaultExtractArchive(archivePath, stagingDir) {
+async function defaultExtractArchive(archivePath, stagingDir, platform) {
   const { Subprocess } = globalThis.ChromeUtils.importESModule(
     "resource://gre/modules/Subprocess.sys.mjs"
   );
-  const proc = await Subprocess.call({
-    command: "/usr/bin/tar",
-    arguments: ["-xzf", archivePath, "-C", stagingDir],
-  });
+  const proc =
+    platform.os === "windows"
+      ? await Subprocess.call({
+          command: "powershell.exe",
+          arguments: [
+            "-NoProfile",
+            "-Command",
+            `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${stagingDir.replace(/'/g, "''")}' -Force`,
+          ],
+        })
+      : await Subprocess.call({
+          command: "/usr/bin/tar",
+          arguments: ["-xzf", archivePath, "-C", stagingDir],
+        });
   const result = await proc.wait();
   if (result.exitCode !== 0) {
-    throw new Error(`tar extract failed with exit code ${result.exitCode}`);
+    throw new Error(`archive extract failed with exit code ${result.exitCode}`);
   }
 }
 
@@ -259,10 +326,46 @@ function defaultGetPid() {
   return Number(globalThis.Services?.appinfo?.processID ?? 0);
 }
 
-async function defaultSpawnSwapHelper({ pid, targetApp, stagedApp, stagingDir }) {
+async function defaultSpawnSwapHelper({ pid, targetApp, stagedApp, stagingDir, platform, mode }) {
   const Cc = globalThis.Cc;
   const Ci = globalThis.Ci;
-  const srcScript = `${targetApp}/Contents/Resources/bloodhound-apply-update.sh`;
+
+  if (platform.os === "windows") {
+    const srcScript = `${targetApp}\\bloodhound-apply-update.ps1`;
+    const tmpDir = globalThis.Services?.env?.get?.("TEMP") || stagingDir;
+    const tmpScript = `${tmpDir}\\bloodhound-apply-update-${pid}.ps1`;
+    const bytes = await globalThis.IOUtils.read(srcScript);
+    await globalThis.IOUtils.write(tmpScript, bytes);
+
+    const psFile = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+    psFile.initWithPath("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    const proc = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
+    proc.init(psFile);
+    const args = [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-WindowStyle",
+      "Hidden",
+      "-File",
+      tmpScript,
+      "-ParentPid",
+      String(pid),
+      "-TargetDir",
+      targetApp,
+      "-StagedDir",
+      stagedApp,
+      "-StagingRoot",
+      stagingDir,
+    ];
+    proc.runwAsync(args, args.length);
+    return;
+  }
+
+  const isLinux = platform.os === "linux";
+  const srcScript = isLinux
+    ? `${globalThis.Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.path}/bloodhound-apply-update-linux.sh`
+    : `${targetApp}/Contents/Resources/bloodhound-apply-update.sh`;
   const tmpScript = `/tmp/bloodhound-apply-update-${pid}.sh`;
   const bytes = await globalThis.IOUtils.read(srcScript);
   await globalThis.IOUtils.write(tmpScript, bytes);
@@ -272,9 +375,16 @@ async function defaultSpawnSwapHelper({ pid, targetApp, stagedApp, stagingDir })
   shFile.initWithPath("/bin/sh");
   const proc = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
   proc.init(shFile);
-  const cmd = 'nohup /bin/sh "$1" "$2" "$3" "$4" "$5" >/dev/null 2>&1 &';
-  const args = ["-c", cmd, "_", tmpScript, String(pid), targetApp, stagedApp, stagingDir];
-  proc.runwAsync(args, args.length);
+  if (isLinux) {
+    const modeFlag = mode === "appimage" ? "--appimage" : "--dir";
+    const cmd = 'nohup /bin/sh "$1" "$2" "$3" "$4" "$5" "$6" >/dev/null 2>&1 &';
+    const args = ["-c", cmd, "_", tmpScript, modeFlag, String(pid), targetApp, stagedApp, stagingDir];
+    proc.runwAsync(args, args.length);
+  } else {
+    const cmd = 'nohup /bin/sh "$1" "$2" "$3" "$4" "$5" >/dev/null 2>&1 &';
+    const args = ["-c", cmd, "_", tmpScript, String(pid), targetApp, stagedApp, stagingDir];
+    proc.runwAsync(args, args.length);
+  }
 }
 
 function defaultQuitApp() {
@@ -294,15 +404,17 @@ function getHeaderCaseInsensitive(headers, name) {
 }
 
 export function createBloodhoundUpdater(deps = {}) {
+  const platform = deps.platform ?? resolvePlatformInfo();
   const prefs = deps.prefs ?? defaultPrefsAdapter();
   const fetchFn = deps.fetchFn ?? ((url, init) => globalThis.fetch(url, init));
   const now = deps.now ?? (() => Date.now());
   const resolveCurrentAppBundle =
-    deps.resolveCurrentAppBundle ?? defaultResolveCurrentAppBundle;
-  const getCacheDir = deps.getCacheDir ?? defaultGetCacheDir;
+    deps.resolveCurrentAppBundle ?? (() => defaultResolveCurrentAppBundle(platform));
+  const getCacheDir = deps.getCacheDir ?? (() => defaultGetCacheDir(platform));
   const makeDir = deps.makeDir ?? defaultMakeDir;
   const downloadAndHashFile = deps.downloadAndHashFile ?? defaultDownloadAndHashFile;
-  const extractArchive = deps.extractArchive ?? defaultExtractArchive;
+  const extractArchive =
+    deps.extractArchive ?? ((archivePath, stagingDir) => defaultExtractArchive(archivePath, stagingDir, platform));
   const pathExists = deps.pathExists ?? defaultPathExists;
   const removeTree = deps.removeTree ?? defaultRemoveTree;
   const getPid = deps.getPid ?? defaultGetPid;
@@ -425,7 +537,7 @@ export function createBloodhoundUpdater(deps = {}) {
         return getState();
       }
 
-      const assets = selectReleaseAssets(release, parsed.normalized);
+      const assets = selectReleaseAssets(release, parsed.normalized, platform);
       if (!assets) {
         emit({ status: "up_to_date", currentVersion, availableVersion: "", error: "" });
         return getState();
@@ -491,9 +603,19 @@ export function createBloodhoundUpdater(deps = {}) {
     }
 
     const version = state.availableVersion;
-    const stagingDir = `${getCacheDir()}/${version}`;
-    const archivePath = `${stagingDir}/${pendingAssets.archiveName}`;
-    const stagedAppPath = `${stagingDir}/Bloodhound.app`;
+    const sep = platform.os === "windows" ? "\\" : "/";
+    const stagingDir = `${getCacheDir()}${sep}${version}`;
+    const archivePath = `${stagingDir}${sep}${pendingAssets.archiveName}`;
+    const stagedAppPath =
+      platform.format === "AppImage"
+        ? archivePath
+        : platform.os === "macos"
+          ? `${stagingDir}/Bloodhound.app`
+          : platform.os === "linux"
+            ? `${stagingDir}/bloodhound`
+            : `${stagingDir}\\Bloodhound`;
+    const validationPath =
+      platform.os === "macos" ? `${stagedAppPath}/Contents/MacOS` : stagedAppPath;
 
     emit({ status: "downloading", progress: 0, error: "" });
     try {
@@ -522,10 +644,12 @@ export function createBloodhoundUpdater(deps = {}) {
         throw new Error(`SHA-256 mismatch: expected ${expectedSha}, got ${actualSha}`);
       }
 
-      await extractArchive(archivePath, stagingDir);
-      const validBundle = await pathExists(`${stagedAppPath}/Contents/MacOS`);
+      if (platform.format !== "AppImage") {
+        await extractArchive(archivePath, stagingDir);
+      }
+      const validBundle = await pathExists(validationPath);
       if (!validBundle) {
-        throw new Error("Extracted archive is missing Bloodhound.app/Contents/MacOS");
+        throw new Error(`Staged update bundle missing expected path: ${validationPath}`);
       }
 
       emit({
@@ -564,6 +688,8 @@ export function createBloodhoundUpdater(deps = {}) {
         targetApp: currentAppPath,
         stagedApp: state.stagedAppPath,
         stagingDir: state.stagingDir,
+        platform,
+        mode: platform.format === "AppImage" ? "appimage" : "dir",
       });
       quitApp();
       return true;
