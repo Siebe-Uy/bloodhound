@@ -27,8 +27,63 @@ priv struct RankedHit {
 }
 
 pub fn fuzzy_score(query: str, target: str) -> Option<i32> {
-    let q_chars = to_ascii_lower_chars(query)
-    score_lower_query(q_chars, target)
+    let q_len = query.len()
+    if q_len == 0 {
+        return .Some(0)
+    }
+    let t_len = target.len()
+    let q_pos: u64 = 0
+    let q_dec = std.text.decode_char_bounded(query, q_pos, q_len)
+    if q_dec.len == 0 {
+        return .Some(0)
+    }
+    let q_raw: u32 = q_dec.c
+    let q_cp = ascii_lower_cp(q_raw)
+
+    let t_pos: u64 = 0
+    let ti: u64 = 0
+    let prev_cp: u32 = 0
+    let prev_match: Option<u64> = .None
+    let score: i64 = 0
+
+    while t_pos < t_len {
+        let t_dec = std.text.decode_char_bounded(target, t_pos, t_len)
+        if t_dec.len == 0 {
+            break
+        }
+        let t_raw: u32 = t_dec.c
+        let cp = ascii_lower_cp(t_raw)
+        if cp == q_cp {
+            if ti == 0 {
+                score += START_BONUS
+            } else if is_word_boundary(prev_cp) {
+                score += BOUNDARY_BONUS
+            }
+            if prev_match is .Some(prev_idx) {
+                if ti == prev_idx + 1 {
+                    score += CONSECUTIVE_BONUS
+                } else {
+                    let gap = (ti - prev_idx - 1).to_i64()
+                    score -= gap * GAP_PENALTY
+                }
+            }
+            prev_match = .Some(ti)
+            q_pos += q_dec.len
+            if q_pos >= q_len {
+                return .Some(clamp_i32(score))
+            }
+            q_dec = std.text.decode_char_bounded(query, q_pos, q_len)
+            if q_dec.len == 0 {
+                return .Some(clamp_i32(score))
+            }
+            let next_q_raw: u32 = q_dec.c
+            q_cp = ascii_lower_cp(next_q_raw)
+        }
+        prev_cp = cp
+        t_pos += t_dec.len
+        ti += 1
+    }
+    .None
 }
 
 pub fn search_state(
@@ -56,11 +111,10 @@ pub fn search_state(
         return finalize_hits(mut ranked, limit)
     }
 
-    let q_chars = to_ascii_lower_chars(query)
     let tab_active_by_key: std.Map<str, u64> = std.Map.new<str, u64>()
     for tab in state.tabs {
         tab_active_by_key.insert(tab.key.clone(), tab.last_active_ms)
-        if best_pair_score(q_chars, tab.title, tab.url) is .Some(score) {
+        if best_pair_score(query, tab.title, tab.url) is .Some(score) {
             ranked.push(RankedHit {
                 hit: SearchHit {
                     kind: SearchKind.Tab,
@@ -74,7 +128,7 @@ pub fn search_state(
         }
     }
     for ws in state.workspaces {
-        if score_lower_query(q_chars, ws.name) is .Some(score) {
+        if fuzzy_score(query, ws.name) is .Some(score) {
             ranked.push(RankedHit {
                 hit: SearchHit {
                     kind: SearchKind.Workspace,
@@ -88,7 +142,7 @@ pub fn search_state(
         }
     }
     for essential in state.essentials {
-        if best_pair_score(q_chars, essential.title, essential.url) is .Some(score) {
+        if best_pair_score(query, essential.title, essential.url) is .Some(score) {
             let last_active = tab_active_by_key.get_cloned(essential.key) ?? 0
             ranked.push(RankedHit {
                 hit: SearchHit {
@@ -139,14 +193,6 @@ priv fn finalize_hits(mut ranked: Vec<RankedHit>, limit: u64) -> Vec<SearchHit> 
     out
 }
 
-priv fn to_ascii_lower_chars(s: str) -> Vec<u32> {
-    let out: Vec<u32> = Vec.with_capacity<u32>(s.len())
-    for c: u32 in s.chars() {
-        out.push(ascii_lower_cp(c))
-    }
-    out
-}
-
 priv fn ascii_lower_cp(cp: u32) -> u32 {
     if cp >= 65 && cp <= 90 {
         cp + 32
@@ -159,48 +205,9 @@ priv fn is_word_boundary(prev_cp: u32) -> bool {
     prev_cp == 32 || prev_cp == 47 || prev_cp == 45 || prev_cp == 95
 }
 
-priv fn score_lower_query(q_chars: Vec<u32>, target: str) -> Option<i32> {
-    let q_len = q_chars.len()
-    if q_len == 0 {
-        return .Some(0)
-    }
-    let qi: u64 = 0
-    let ti: u64 = 0
-    let prev_cp: u32 = 0
-    let prev_match: Option<u64> = .None
-    let score: i64 = 0
-
-    for raw_cp: u32 in target.chars() {
-        let cp = ascii_lower_cp(raw_cp)
-        if cp == q_chars[qi] {
-            if ti == 0 {
-                score += START_BONUS
-            } else if is_word_boundary(prev_cp) {
-                score += BOUNDARY_BONUS
-            }
-            if prev_match is .Some(prev_idx) {
-                if ti == prev_idx + 1 {
-                    score += CONSECUTIVE_BONUS
-                } else {
-                    let gap = (ti - prev_idx - 1).to_i64()
-                    score -= gap * GAP_PENALTY
-                }
-            }
-            prev_match = .Some(ti)
-            qi += 1
-            if qi == q_len {
-                return .Some(clamp_i32(score))
-            }
-        }
-        prev_cp = cp
-        ti += 1
-    }
-    .None
-}
-
-priv fn best_pair_score(q_chars: Vec<u32>, primary: str, secondary: str) -> Option<i32> {
-    let first = score_lower_query(q_chars, primary)
-    let second = score_lower_query(q_chars, secondary)
+priv fn best_pair_score(query: str, primary: str, secondary: str) -> Option<i32> {
+    let first = fuzzy_score(query, primary)
+    let second = fuzzy_score(query, secondary)
     if first is .Some(a) {
         if second is .Some(b) {
             return .Some(if a >= b { a } else { b })
@@ -395,4 +402,22 @@ test "word boundary and unicode codepoints are scored safely" {
     assert fuzzy_score("CAF", "cafÉ").is_some()
     assert fuzzy_score("", "anything").is_some()
     assert fuzzy_score("abc", "ab").is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn score_zero_alloc(query: str, target: str) -> Option<i32> {
+    fuzzy_score(query, target)
+}
+
+test "fuzzy_score performs zero heap allocations" {
+    assert score_zero_alloc("", "anything") == .Some(0)
+    assert score_zero_alloc("git", "GitHub — Blood") == .Some(36)
+    assert score_zero_alloc("git", "Going into town") == .Some(14)
+    assert score_zero_alloc("doc", "my-doc") == .Some(28)
+    assert score_zero_alloc("doc", "my/doc") == .Some(28)
+    assert score_zero_alloc("doc", "my_doc") == .Some(28)
+    assert score_zero_alloc("doc", "my doc") == .Some(28)
+    assert score_zero_alloc("🚀", "Launch 🚀 Notes").is_some()
+    assert score_zero_alloc("é", "è").is_none()
+    assert score_zero_alloc("abc", "ab").is_none()
 }
