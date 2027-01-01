@@ -48,6 +48,31 @@ typedef int32_t (*fn_essential_set)(
     uint32_t user_context_id,
     uint32_t enabled
 );
+typedef char *(*fn_essential_list_json)(uint64_t handle);
+typedef int32_t (*fn_folder_create)(
+    uint64_t handle,
+    uint64_t workspace_id,
+    const char *name,
+    uint64_t *out_id
+);
+typedef int32_t (*fn_folder_rename)(
+    uint64_t handle,
+    uint64_t folder_id,
+    const char *name
+);
+typedef int32_t (*fn_folder_set_collapsed)(
+    uint64_t handle,
+    uint64_t folder_id,
+    uint32_t collapsed
+);
+typedef int32_t (*fn_folder_delete)(uint64_t handle, uint64_t folder_id);
+typedef char *(*fn_folder_list_json)(uint64_t handle, uint64_t workspace_id);
+typedef int32_t (*fn_tab_set_folder)(
+    uint64_t handle,
+    const char *key,
+    uint64_t folder_id
+);
+typedef char *(*fn_tab_folders_json)(uint64_t handle, uint64_t workspace_id);
 typedef int32_t (*fn_split_mutate)(
     uint64_t handle,
     uint64_t window_id,
@@ -135,6 +160,14 @@ int main(int argc, char **argv) {
     fn_tab_upsert bh_tab_upsert;
     fn_tab_close bh_tab_close;
     fn_essential_set bh_essential_set;
+    fn_essential_list_json bh_essential_list_json;
+    fn_folder_create bh_folder_create;
+    fn_folder_rename bh_folder_rename;
+    fn_folder_set_collapsed bh_folder_set_collapsed;
+    fn_folder_delete bh_folder_delete;
+    fn_folder_list_json bh_folder_list_json;
+    fn_tab_set_folder bh_tab_set_folder;
+    fn_tab_folders_json bh_tab_folders_json;
     fn_split_mutate bh_split_mutate;
     fn_suspender_poll_json bh_suspender_poll_json;
     fn_search_json bh_search_json;
@@ -152,6 +185,14 @@ int main(int argc, char **argv) {
     LOAD_SYM(lib, bh_tab_upsert, fn_tab_upsert, "bh_tab_upsert");
     LOAD_SYM(lib, bh_tab_close, fn_tab_close, "bh_tab_close");
     LOAD_SYM(lib, bh_essential_set, fn_essential_set, "bh_essential_set");
+    LOAD_SYM(lib, bh_essential_list_json, fn_essential_list_json, "bh_essential_list_json");
+    LOAD_SYM(lib, bh_folder_create, fn_folder_create, "bh_folder_create");
+    LOAD_SYM(lib, bh_folder_rename, fn_folder_rename, "bh_folder_rename");
+    LOAD_SYM(lib, bh_folder_set_collapsed, fn_folder_set_collapsed, "bh_folder_set_collapsed");
+    LOAD_SYM(lib, bh_folder_delete, fn_folder_delete, "bh_folder_delete");
+    LOAD_SYM(lib, bh_folder_list_json, fn_folder_list_json, "bh_folder_list_json");
+    LOAD_SYM(lib, bh_tab_set_folder, fn_tab_set_folder, "bh_tab_set_folder");
+    LOAD_SYM(lib, bh_tab_folders_json, fn_tab_folders_json, "bh_tab_folders_json");
     LOAD_SYM(lib, bh_split_mutate, fn_split_mutate, "bh_split_mutate");
     LOAD_SYM(lib, bh_suspender_poll_json, fn_suspender_poll_json, "bh_suspender_poll_json");
     LOAD_SYM(lib, bh_search_json, fn_search_json, "bh_search_json");
@@ -179,6 +220,14 @@ int main(int argc, char **argv) {
     uint64_t dummy_id = 0;
     CHECK(bh_workspace_create(0, "X", "", "", 0, &dummy_id) < 0, "bh_workspace_create(0) < 0");
     CHECK(bh_workspace_set_container(0, 1, 9) < 0, "bh_workspace_set_container(0) < 0");
+    CHECK(bh_essential_list_json(0) == NULL, "bh_essential_list_json(0) == NULL");
+    CHECK(bh_folder_create(0, 1, "F", &dummy_id) < 0, "bh_folder_create(0) < 0");
+    CHECK(bh_folder_rename(0, 1, "F") < 0, "bh_folder_rename(0) < 0");
+    CHECK(bh_folder_set_collapsed(0, 1, 1) < 0, "bh_folder_set_collapsed(0) < 0");
+    CHECK(bh_folder_delete(0, 1) < 0, "bh_folder_delete(0) < 0");
+    CHECK(bh_folder_list_json(0, 0) == NULL, "bh_folder_list_json(0) == NULL");
+    CHECK(bh_tab_set_folder(0, "k", 1) < 0, "bh_tab_set_folder(0) < 0");
+    CHECK(bh_tab_folders_json(0, 1) == NULL, "bh_tab_folders_json(0) == NULL");
 
     /* Fresh temp directory */
     char dir_tmpl[] = "/tmp/bh_ffi_smoke_XXXXXX";
@@ -213,6 +262,16 @@ int main(int argc, char **argv) {
     CHECK(bh_tab_upsert(h, 1, 1, 0, bad_utf8, "T", "https://e", 1, 0) == -3,
           "tab_upsert invalid UTF-8 == -3");
     CHECK(bh_search_json(h, bad_utf8, 5) == NULL, "search_json invalid UTF-8 == NULL");
+    CHECK(bh_folder_create(h, 1, NULL, &dummy_id) < 0, "folder_create NULL name");
+    CHECK(bh_folder_create(h, 1, "F", NULL) < 0, "folder_create NULL out_id");
+    CHECK(bh_folder_rename(h, 1, NULL) < 0, "folder_rename NULL name");
+    CHECK(bh_tab_set_folder(h, NULL, 1) < 0, "tab_set_folder NULL key");
+    CHECK(bh_folder_create(h, 1, bad_utf8, &dummy_id) == -3,
+          "folder_create invalid UTF-8 == -3");
+    CHECK(bh_folder_rename(h, 1, bad_utf8) == -3,
+          "folder_rename invalid UTF-8 == -3");
+    CHECK(bh_tab_set_folder(h, bad_utf8, 1) == -3,
+          "tab_set_folder invalid UTF-8 == -3");
     CHECK(blood_last_trap_code() == 0, "null/invalid guards do not trap");
 
     /* Default workspace list */
@@ -303,6 +362,14 @@ int main(int argc, char **argv) {
     /* Essentials */
     CHECK(bh_essential_set(h, "ess-mail", "Mail Inbox", "https://mail.example.com", 0, 1) == 0,
           "add essential");
+    char *ess_list = bh_essential_list_json(h);
+    CHECK(ess_list != NULL &&
+              strstr(ess_list, "\"key\":\"ess-mail\"") != NULL &&
+              strstr(ess_list, "\"title\":\"Mail Inbox\"") != NULL &&
+              strstr(ess_list, "\"url\":\"https://mail.example.com\"") != NULL &&
+              strstr(ess_list, "\"user_context_id\":0") != NULL,
+          "bh_essential_list_json lists added essential");
+    bh_str_free(ess_list);
 
     /* Split create (2 panes) -> add 3rd -> add 4th -> reject 5th -> resize */
     int32_t split_id = bh_split_mutate(
@@ -408,6 +475,78 @@ int main(int argc, char **argv) {
           "dissolve when no split exists returns BH_ERR_NOT_FOUND");
 
     /* Save and reload across destroy + init */
+    /* Add persistent essential and folders before save */
+    CHECK(bh_essential_set(h, "ess-cal", "Calendar", "https://cal.example.com", 2, 1) == 0,
+          "add persistent essential ess-cal");
+
+    uint64_t folder_personal = 0;
+    uint64_t folder_work = 0;
+    CHECK(bh_folder_create(h, 9999, "Ghost", &folder_personal) == -4,
+          "folder_create missing workspace returns BH_ERR_NOT_FOUND");
+    CHECK(bh_folder_create(h, 1, "Research", &folder_personal) == 0 && folder_personal > 0,
+          "create Personal folder Research");
+    CHECK(bh_folder_create(h, work_id, "Sprint", &folder_work) == 0 && folder_work > folder_personal,
+          "create Work folder Sprint");
+
+    char *fl_personal = bh_folder_list_json(h, 1);
+    CHECK(fl_personal != NULL &&
+              strstr(fl_personal, "\"name\":\"Research\"") != NULL &&
+              strstr(fl_personal, "\"collapsed\":false") != NULL &&
+              strstr(fl_personal, "\"Sprint\"") == NULL,
+          "folder_list_json(1) lists Personal folders only");
+    bh_str_free(fl_personal);
+
+    char *fl_all = bh_folder_list_json(h, 0);
+    CHECK(fl_all != NULL &&
+              strstr(fl_all, "\"Research\"") != NULL &&
+              strstr(fl_all, "\"Sprint\"") != NULL,
+          "folder_list_json(0) lists all workspaces' folders");
+    bh_str_free(fl_all);
+
+    CHECK(bh_folder_rename(h, folder_personal, "Reading List") == 0,
+          "rename folder_personal to Reading List");
+    CHECK(bh_folder_rename(h, 9999, "Ghost") == -4,
+          "rename missing folder returns BH_ERR_NOT_FOUND");
+    CHECK(bh_folder_set_collapsed(h, folder_personal, 1) == 0,
+          "collapse folder_personal");
+    CHECK(bh_folder_set_collapsed(h, 9999, 1) == -4,
+          "collapse missing folder returns BH_ERR_NOT_FOUND");
+
+    fl_personal = bh_folder_list_json(h, 1);
+    CHECK(fl_personal != NULL &&
+              strstr(fl_personal, "\"name\":\"Reading List\"") != NULL &&
+              strstr(fl_personal, "\"collapsed\":true") != NULL,
+          "renamed and collapsed folder visible in folder_list_json");
+    bh_str_free(fl_personal);
+
+    CHECK(bh_tab_set_folder(h, "tab-1", folder_personal) == 0,
+          "assign tab-1 to folder_personal");
+    CHECK(bh_tab_set_folder(h, "tab-work", folder_work) == 0,
+          "assign tab-work to folder_work");
+    CHECK(bh_tab_set_folder(h, "tab-1", folder_work) == -4,
+          "cross-workspace tab_set_folder returns BH_ERR_NOT_FOUND");
+    CHECK(bh_tab_set_folder(h, "no-such-tab", folder_personal) == -4,
+          "missing tab tab_set_folder returns BH_ERR_NOT_FOUND");
+
+    char expected_map[64];
+    snprintf(expected_map, sizeof(expected_map), "\"tab-1\":%llu",
+             (unsigned long long)folder_personal);
+    char *tf_personal = bh_tab_folders_json(h, 1);
+    CHECK(tf_personal != NULL &&
+              strstr(tf_personal, expected_map) != NULL &&
+              strstr(tf_personal, "\"tab-2\"") == NULL &&
+              strstr(tf_personal, "\"tab-work\"") == NULL,
+          "tab_folders_json(1) maps tab-1 to folder_personal only");
+    bh_str_free(tf_personal);
+
+    char *folder_search = bh_search_json(h, "Reading", 10);
+    CHECK(folder_search != NULL &&
+              strstr(folder_search, "\"kind\":\"folder\"") != NULL &&
+              strstr(folder_search, "\"Reading List\"") != NULL &&
+              strstr(folder_search, "\"Personal\"") != NULL,
+          "search_json finds folder hit with workspace subtitle");
+    bh_str_free(folder_search);
+
     CHECK(bh_state_save(h) == 0, "bh_state_save");
     bh_destroy(h);
     CHECK(bh_state_save(h) < 0, "use after destroy returns error");
@@ -419,9 +558,52 @@ int main(int argc, char **argv) {
           "reloaded state preserves Work workspace");
     bh_str_free(ws_json2);
 
+    char *ess_list2 = bh_essential_list_json(h2);
+    CHECK(ess_list2 != NULL &&
+              strstr(ess_list2, "\"key\":\"ess-cal\"") != NULL &&
+              strstr(ess_list2, "\"user_context_id\":2") != NULL,
+          "reloaded state preserves ess-cal in essential_list_json");
+    bh_str_free(ess_list2);
+
+    char *fl_all2 = bh_folder_list_json(h2, 0);
+    CHECK(fl_all2 != NULL &&
+              strstr(fl_all2, "\"Reading List\"") != NULL &&
+              strstr(fl_all2, "\"collapsed\":true") != NULL &&
+              strstr(fl_all2, "\"Sprint\"") != NULL,
+          "reloaded state preserves folders and collapsed state");
+    bh_str_free(fl_all2);
+
+    char *tf_personal2 = bh_tab_folders_json(h2, 1);
+    CHECK(tf_personal2 != NULL && strstr(tf_personal2, expected_map) != NULL,
+          "reloaded state preserves tab-1 folder assignment");
+    bh_str_free(tf_personal2);
+
+    /* Pinning tab-work clears its folder_id */
+    CHECK(bh_tab_upsert(h2, 1, work_id, 2, "tab-work", "Sprint Plan",
+                        "https://work.example/sprint", now_ms, 1) == 0,
+          "pin tab-work clears folder_id");
+    char *tf_work2 = bh_tab_folders_json(h2, work_id);
+    CHECK(tf_work2 != NULL && strstr(tf_work2, "\"tab-work\"") == NULL,
+          "pinned tab-work removed from tab_folders_json");
+    bh_str_free(tf_work2);
+
+    /* Deleting folder ungroups tabs without closing them */
+    CHECK(bh_folder_delete(h2, folder_personal) == 0, "delete folder_personal");
+    CHECK(bh_folder_delete(h2, folder_personal) == -4,
+          "deleting already-deleted folder returns BH_ERR_NOT_FOUND");
+    char *fl_personal2 = bh_folder_list_json(h2, 1);
+    CHECK(fl_personal2 != NULL && strstr(fl_personal2, "\"Reading List\"") == NULL,
+          "deleted folder absent from folder_list_json");
+    bh_str_free(fl_personal2);
+
+    char *tf_after_del = bh_tab_folders_json(h2, 1);
+    CHECK(tf_after_del != NULL && strstr(tf_after_del, "\"tab-1\"") == NULL,
+          "deleted folder ungroups tab-1");
+    bh_str_free(tf_after_del);
+
     char *search2 = bh_search_json(h2, "git", 10);
     CHECK(search2 != NULL && strstr(search2, "\"tab-1\"") != NULL,
-          "reloaded state preserves tab-1");
+          "reloaded state preserves tab-1 after folder delete");
     bh_str_free(search2);
     bh_destroy(h2);
 

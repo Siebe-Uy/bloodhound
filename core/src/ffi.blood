@@ -274,6 +274,168 @@ pub fn bh_essential_set(
     res ?? BH_ERR_INVALID_HANDLE
 }
 
+@export("bh_essential_list_json")
+pub fn bh_essential_list_json(handle: u64) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc } {
+    if handle == 0 {
+        return .None
+    }
+    let encoded = std.hot.try_with_box<Session, std.bytes.Bytes>(handle) { session =>
+        encode_essentials_json(session.state.essentials)
+    }
+    let .Some(bytes) = encoded else {
+        return .None
+    }
+    CAlloc.dup_bytes(bytes)
+}
+
+@export("bh_folder_create")
+pub fn bh_folder_create(
+    handle: u64,
+    workspace_id: u64,
+    name: Option<std.ffi.CStr>,
+    out_id: Option<std.ffi.MutPtr<u64>>,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let .Some(out_ptr) = out_id else {
+        return BH_ERR_NULL_PTR
+    }
+    let name_s = match decode_c_str(name) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let res = std.hot.try_with_box_mut<Session, Result<u64, i32>>(handle) { mut session =>
+        match try session.state.create_folder(workspace_id, name_s) {
+            .Ok(folder_id) => .Ok(folder_id)
+            .Err(err) => .Err(map_state_error(err))
+        }
+    }
+    let .Some(inner) = res else {
+        return BH_ERR_INVALID_HANDLE
+    }
+    match inner {
+        .Ok(folder_id) => {
+            provide { std.Unsafe } {
+                out_ptr.write(folder_id)
+            }
+            BH_OK
+        }
+        .Err(code) => code
+    }
+}
+
+@export("bh_folder_rename")
+pub fn bh_folder_rename(
+    handle: u64,
+    folder_id: u64,
+    name: Option<std.ffi.CStr>,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let name_s = match decode_c_str(name) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        match try session.state.rename_folder(folder_id, name_s) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_folder_set_collapsed")
+pub fn bh_folder_set_collapsed(
+    handle: u64,
+    folder_id: u64,
+    collapsed: u32,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let is_collapsed = collapsed != 0
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        match try session.state.set_folder_collapsed(folder_id, is_collapsed) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_folder_delete")
+pub fn bh_folder_delete(handle: u64, folder_id: u64) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        match try session.state.delete_folder(folder_id) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_folder_list_json")
+pub fn bh_folder_list_json(
+    handle: u64,
+    workspace_id: u64,
+) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc } {
+    if handle == 0 {
+        return .None
+    }
+    let encoded = std.hot.try_with_box<Session, std.bytes.Bytes>(handle) { session =>
+        encode_folders_json(session.state.folders, workspace_id)
+    }
+    let .Some(bytes) = encoded else {
+        return .None
+    }
+    CAlloc.dup_bytes(bytes)
+}
+
+@export("bh_tab_set_folder")
+pub fn bh_tab_set_folder(
+    handle: u64,
+    key: Option<std.ffi.CStr>,
+    folder_id: u64,
+) -> i32 {
+    if handle == 0 {
+        return BH_ERR_INVALID_HANDLE
+    }
+    let key_s = match decode_c_str(key) {
+        .Ok(v) => v
+        .Err(code) => return code
+    }
+    let res = std.hot.try_with_box_mut<Session, i32>(handle) { mut session =>
+        match try session.state.set_tab_folder(key_s, folder_id) {
+            .Ok(_) => BH_OK
+            .Err(err) => map_state_error(err)
+        }
+    }
+    res ?? BH_ERR_INVALID_HANDLE
+}
+
+@export("bh_tab_folders_json")
+pub fn bh_tab_folders_json(
+    handle: u64,
+    workspace_id: u64,
+) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc } {
+    if handle == 0 {
+        return .None
+    }
+    let encoded = std.hot.try_with_box<Session, std.bytes.Bytes>(handle) { session =>
+        encode_tab_folders_json(session.state.tabs, workspace_id)
+    }
+    let .Some(bytes) = encoded else {
+        return .None
+    }
+    CAlloc.dup_bytes(bytes)
+}
+
 @export("bh_split_mutate")
 pub fn bh_split_mutate(
     handle: u64,
@@ -460,6 +622,9 @@ priv fn upsert_tab_in_state(
     for tab in mut state.tabs {
         if tab.key == key_s {
             tab.flags = flags
+            if flags.pinned || flags.essential {
+                tab.folder_id = 0
+            }
         }
     }
     BH_OK
@@ -658,6 +823,57 @@ priv fn encode_workspaces_json(workspaces: Vec<core.model.Workspace>) -> std.byt
     w.finish_bytes()
 }
 
+priv fn encode_essentials_json(essentials: Vec<core.model.Essential>) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for ess in essentials {
+        w.begin_object()
+        w.field_u64("id", ess.id)
+        w.field_str("key", ess.key)
+        w.field_str("title", ess.title)
+        w.field_str("url", ess.url)
+        w.field_u64("user_context_id", ess.user_context_id.to_u64())
+        w.end_object()
+    }
+    w.end_array()
+    w.finish_bytes()
+}
+
+priv fn encode_folders_json(
+    folders: Vec<core.model.Folder>,
+    workspace_id: u64,
+) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for folder in folders {
+        if workspace_id == 0 || folder.workspace_id == workspace_id {
+            w.begin_object()
+            w.field_u64("id", folder.id)
+            w.field_u64("workspace_id", folder.workspace_id)
+            w.field_str("name", folder.name)
+            w.field_bool("collapsed", folder.collapsed)
+            w.end_object()
+        }
+    }
+    w.end_array()
+    w.finish_bytes()
+}
+
+priv fn encode_tab_folders_json(
+    tabs: Vec<core.model.TabEntry>,
+    workspace_id: u64,
+) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    for tab in tabs {
+        if tab.folder_id != 0 && (workspace_id == 0 || tab.workspace_id == workspace_id) {
+            w.field_u64(tab.key, tab.folder_id)
+        }
+    }
+    w.end_object()
+    w.finish_bytes()
+}
+
 priv fn encode_switch_json(
     window_id: u64,
     workspace_id: u64,
@@ -767,6 +983,29 @@ test "json encoders emit valid deterministic payloads" {
     let search_json = encode_search_hits_json(hits).to_str()?
     assert search_json == "[{\"kind\":\"tab\",\"id_or_key\":\"t1\",\"title\":\"Docs\",\"subtitle\":\"https://example.com\",\"score\":36}]"
     assert search_kind_str(core.search.SearchKind.Folder) == "folder"
+
+    let _ = state.add_essential("ess-1", "Mail", "https://mail.example", 2)
+    let ess_json = encode_essentials_json(state.essentials).to_str()?
+    assert ess_json == "[{\"id\":1,\"key\":\"ess-1\",\"title\":\"Mail\",\"url\":\"https://mail.example\",\"user_context_id\":2}]"
+
+    let ws2 = state.create_workspace("Work", "", "", 2)
+    let f1 = state.create_folder(1, "Reading")?
+    let f2 = state.create_folder(ws2, "Sprint")?
+    state.set_folder_collapsed(f1, true)?
+    let fl_ws1 = encode_folders_json(state.folders, 1).to_str()?
+    assert fl_ws1 == "[{\"id\":1,\"workspace_id\":1,\"name\":\"Reading\",\"collapsed\":true}]"
+    let fl_all = encode_folders_json(state.folders, 0).to_str()?
+    assert fl_all == "[{\"id\":1,\"workspace_id\":1,\"name\":\"Reading\",\"collapsed\":true},{\"id\":2,\"workspace_id\":2,\"name\":\"Sprint\",\"collapsed\":false}]"
+
+    assert (try state.register_tab(1, 1, "t1", "One", "https://1.example", 1)).is_ok()
+    assert (try state.register_tab(1, 1, "t2", "Two", "https://2.example", 2)).is_ok()
+    assert (try state.register_tab(1, ws2, "t3", "Three", "https://3.example", 3)).is_ok()
+    state.set_tab_folder("t1", f1)?
+    state.set_tab_folder("t3", f2)?
+    let tf_ws1 = encode_tab_folders_json(state.tabs, 1).to_str()?
+    assert tf_ws1 == "{\"t1\":1}"
+    let tf_all = encode_tab_folders_json(state.tabs, 0).to_str()?
+    assert tf_all == "{\"t1\":1,\"t3\":2}"
 }
 
 test "apply_split_op validates malformed input and enforces 4-pane cap" {
@@ -811,6 +1050,30 @@ test "upsert_tab_in_state preserves last_active_ms when now_ms is 0 and exempt w
     assert state.tabs[0].last_active_ms == 9000
     assert !state.tabs[0].flags.exempt
     assert state.tabs[0].flags.active
+}
+
+test "upsert_tab_in_state clears folder_id when FLAG_PINNED or FLAG_ESSENTIAL is set" {
+    let state = core.state.CoreState.new()
+    let ws = state.default_workspace_id
+    let fid = state.create_folder(ws, "Docs")?
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t1", "One", "https://1.example", 100, 0) == BH_OK
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t2", "Two", "https://2.example", 100, 0) == BH_OK
+    state.set_tab_folder("t1", fid)?
+    state.set_tab_folder("t2", fid)?
+    assert state.tabs[0].folder_id == fid
+    assert state.tabs[1].folder_id == fid
+
+    // Normal update keeps folder_id
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t1", "One Updated", "https://1.example", 200, FLAG_ACTIVE) == BH_OK
+    assert state.tabs[0].folder_id == fid
+
+    // Pinning clears folder_id
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t1", "One Pinned", "https://1.example", 300, FLAG_PINNED) == BH_OK
+    assert state.tabs[0].folder_id == 0
+
+    // Setting essential clears folder_id
+    assert upsert_tab_in_state(mut state, 1, ws, 0, "t2", "Two Essential", "https://2.example", 300, FLAG_ESSENTIAL) == BH_OK
+    assert state.tabs[1].folder_id == 0
 }
 
 test "apply_split_op dissolve removes split with or without split_id and allows re-split" {
