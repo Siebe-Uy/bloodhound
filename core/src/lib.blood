@@ -1,0 +1,10 @@
+pub const ABI_VERSION: u32 = 1
+
+@export("bh_abi_version")
+pub fn bh_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+test "abi version is 1" {
+    assert bh_abi_version() == 1
+}

@@ -1,0 +1,6 @@
+blood_version = "0.0.30"
+# Tag v0.0.30; `blood --version` reports: blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)
+blood_commit = "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+
+firefox_branch = "release"
+firefox_commit = "c5db010961ea007d5417661964fa5ed3c870bd4c"
