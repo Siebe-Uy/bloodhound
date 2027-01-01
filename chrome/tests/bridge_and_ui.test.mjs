@@ -1,0 +1,911 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  BH_ERR,
+  BH_OK,
+  BH_TAB_FLAGS,
+  EXPECTED_ABI_VERSION,
+  createBloodhoundBridge,
+} from "../modules/BloodhoundBridge.sys.mjs";
+import {
+  TAB_KEY_ATTR,
+  createBloodhoundWorkspaces,
+} from "../modules/BloodhoundWorkspaces.sys.mjs";
+import {
+  MAX_SPLIT_PANES,
+  SPLIT_ACTIVE_CLASS,
+  SPLIT_DIVIDER_CLASS,
+  createBloodhoundSplitView,
+} from "../modules/BloodhoundSplitView.sys.mjs";
+import {
+  SUSPENDER_PREFS,
+  createBloodhoundSuspender,
+} from "../modules/BloodhoundSuspender.sys.mjs";
+import {
+  SIDEBAR_COMPACT_PREF,
+  createSidebarController,
+} from "../content/bloodhound-sidebar.js";
+
+function createMockCtypes({
+  openThrows = null,
+  abiVersion = EXPECTED_ABI_VERSION,
+  initHandle = 42,
+  jsonResponses = {},
+  readStringThrows = false,
+  workspaceCreateId = 7,
+  splitMutateCode = 3,
+} = {}) {
+  const calls = [];
+  let closed = 0;
+  const freedPtrs = [];
+  let nextPtrId = 1;
+
+  const makePtr = (payload) => {
+    const id = nextPtrId++;
+    return {
+      __id: id,
+      isNull: () => payload === null,
+      readString: () => {
+        if (readStringThrows) {
+          throw new Error("bad utf8");
+        }
+        return payload;
+      },
+    };
+  };
+
+  class MockUInt64Box {
+    constructor(v = 0) {
+      this.value = v;
+    }
+    address() {
+      return this;
+    }
+  }
+
+  const ctypes = {
+    default_abi: "default_abi",
+    uint32_t: "uint32_t",
+    int32_t: "int32_t",
+    uint64_t: Object.assign(MockUInt64Box, { ptr: "uint64_t*" }),
+    char: { ptr: "char*" },
+    void_t: "void_t",
+    open(path) {
+      calls.push(["open", path]);
+      if (openThrows) {
+        throw openThrows;
+      }
+      return {
+        close() {
+          closed += 1;
+          calls.push(["close"]);
+        },
+        declare(name) {
+          calls.push(["declare", name]);
+          switch (name) {
+            case "bh_abi_version":
+              return () => abiVersion;
+            case "bh_init":
+              return (profileDir) => {
+                calls.push(["bh_init", profileDir]);
+                return initHandle;
+              };
+            case "bh_destroy":
+              return (handle) => calls.push(["bh_destroy", handle]);
+            case "bh_str_free":
+              return (ptr) => {
+                freedPtrs.push(ptr.__id);
+                calls.push(["bh_str_free", ptr.__id]);
+              };
+            case "bh_state_save":
+              return (handle) => {
+                calls.push(["bh_state_save", handle]);
+                return BH_OK;
+              };
+            case "bh_workspace_create":
+              return (handle, nameArg, icon, color, userContextId, outId) => {
+                calls.push([
+                  "bh_workspace_create",
+                  handle,
+                  nameArg,
+                  icon,
+                  color,
+                  userContextId,
+                ]);
+                outId.value = workspaceCreateId;
+                return BH_OK;
+              };
+            case "bh_workspace_list_json":
+              return (handle) => {
+                calls.push(["bh_workspace_list_json", handle]);
+                return makePtr(
+                  jsonResponses.workspaceList ??
+                    JSON.stringify([
+                      {
+                        id: 1,
+                        name: "Personal",
+                        icon: "",
+                        color: "",
+                        user_context_id: 0,
+                      },
+                    ])
+                );
+              };
+            case "bh_workspace_switch_json":
+              return (handle, windowId, workspaceId) => {
+                calls.push([
+                  "bh_workspace_switch_json",
+                  handle,
+                  windowId,
+                  workspaceId,
+                ]);
+                return makePtr(
+                  jsonResponses.workspaceSwitch ??
+                    JSON.stringify({
+                      window_id: windowId,
+                      workspace_id: workspaceId,
+                      tab_keys: ["tab-1"],
+                    })
+                );
+              };
+            case "bh_tab_upsert":
+              return (...args) => {
+                calls.push(["bh_tab_upsert", ...args]);
+                return BH_OK;
+              };
+            case "bh_tab_close":
+              return (handle, key) => {
+                calls.push(["bh_tab_close", handle, key]);
+                return BH_OK;
+              };
+            case "bh_essential_set":
+              return (...args) => {
+                calls.push(["bh_essential_set", ...args]);
+                return BH_OK;
+              };
+            case "bh_split_mutate":
+              return (handle, windowId, workspaceId, opJson) => {
+                calls.push([
+                  "bh_split_mutate",
+                  handle,
+                  windowId,
+                  workspaceId,
+                  opJson,
+                ]);
+                return splitMutateCode;
+              };
+            case "bh_suspender_poll_json":
+              return (...args) => {
+                calls.push(["bh_suspender_poll_json", ...args]);
+                return makePtr(
+                  jsonResponses.suspenderPoll ?? JSON.stringify(["tab-old"])
+                );
+              };
+            case "bh_search_json":
+              return (handle, query, limit) => {
+                calls.push(["bh_search_json", handle, query, limit]);
+                return makePtr(
+                  jsonResponses.search ??
+                    JSON.stringify([
+                      {
+                        kind: "tab",
+                        id_or_key: "tab-1",
+                        title: "Docs",
+                        subtitle: "https://example.com",
+                        score: 42,
+                      },
+                    ])
+                );
+              };
+            default:
+              throw new Error(`Unexpected symbol ${name}`);
+          }
+        },
+      };
+    },
+  };
+
+  return { ctypes, calls, freedPtrs, getClosed: () => closed };
+}
+
+class FakeElement {
+  constructor(tagName = "div", id = "") {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+    this.dataset = {};
+    this.attributes = new Map();
+    this.style = {};
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = new Map();
+    this.hidden = false;
+    this.value = "";
+    this.textContent = "";
+    this.focused = false;
+    this._classes = new Set();
+    this.classList = {
+      add: (...names) => names.forEach((n) => this._classes.add(n)),
+      remove: (...names) => names.forEach((n) => this._classes.delete(n)),
+      contains: (n) => this._classes.has(n),
+      toggle: (n, force) => {
+        if (force === undefined) {
+          if (this._classes.has(n)) {
+            this._classes.delete(n);
+            return false;
+          }
+          this._classes.add(n);
+          return true;
+        }
+        if (force) {
+          this._classes.add(n);
+        } else {
+          this._classes.delete(n);
+        }
+        return force;
+      },
+    };
+  }
+  get className() {
+    return [...this._classes].join(" ");
+  }
+  set className(val) {
+    this._classes = new Set(String(val).split(/\s+/).filter(Boolean));
+  }
+  setAttribute(k, v) {
+    const str = String(v);
+    this.attributes.set(k, str);
+    if (k.startsWith("data-")) {
+      const camel = k
+        .slice(5)
+        .replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this.dataset[camel] = str;
+    }
+  }
+  getAttribute(k) {
+    return this.attributes.has(k) ? this.attributes.get(k) : null;
+  }
+  removeAttribute(k) {
+    this.attributes.delete(k);
+    if (k.startsWith("data-")) {
+      const camel = k
+        .slice(5)
+        .replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      delete this.dataset[camel];
+    }
+  }
+  hasAttribute(k) {
+    return this.attributes.has(k);
+  }
+  appendChild(child) {
+    if (child.parentNode) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  insertBefore(child, ref) {
+    if (child.parentNode) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    if (!ref) {
+      this.children.push(child);
+      return child;
+    }
+    const idx = this.children.indexOf(ref);
+    if (idx === -1) {
+      this.children.push(child);
+    } else {
+      this.children.splice(idx, 0, child);
+    }
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.removeChild(this);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.children) {
+      c.parentNode = null;
+    }
+    this.children = [];
+    for (const n of nodes) {
+      this.appendChild(n);
+    }
+  }
+  get nextSibling() {
+    if (!this.parentNode) {
+      return null;
+    }
+    const idx = this.parentNode.children.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentNode.children.length
+      ? this.parentNode.children[idx + 1]
+      : null;
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) {
+      this.listeners.set(type, []);
+    }
+    this.listeners.get(type).push(fn);
+  }
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type);
+    if (!list) {
+      return;
+    }
+    const idx = list.indexOf(fn);
+    if (idx !== -1) {
+      list.splice(idx, 1);
+    }
+  }
+  dispatchEvent(event) {
+    const evt = {
+      type: event.type,
+      target: event.target ?? this,
+      currentTarget: this,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.stopped = true;
+      },
+      ...event,
+    };
+    const list = this.listeners.get(evt.type) ?? [];
+    for (const fn of [...list]) {
+      fn(evt);
+    }
+    return evt;
+  }
+  querySelectorAll(selector) {
+    const results = [];
+    const match = (el) => {
+      if (selector.startsWith(".")) {
+        return el.classList.contains(selector.slice(1));
+      }
+      if (selector.startsWith("#")) {
+        return el.id === selector.slice(1);
+      }
+      return el.tagName.toLowerCase() === selector.toLowerCase();
+    };
+    const walk = (node) => {
+      for (const child of node.children) {
+        if (match(child)) {
+          results.push(child);
+        }
+        walk(child);
+      }
+    };
+    walk(this);
+    return results;
+  }
+  focus() {
+    this.focused = true;
+  }
+  getBoundingClientRect() {
+    return { left: 0, width: 1000, top: 0, height: 600 };
+  }
+}
+
+function createFakeDocument(elementsById = {}) {
+  return {
+    getElementById: (id) => elementsById[id] ?? null,
+    createElement: (tag) => new FakeElement(tag),
+  };
+}
+
+describe("BloodhoundBridge", () => {
+  it("BloodhoundBridge fails soft when dylib missing or ABI version != 1", () => {
+    const missingMock = createMockCtypes({
+      openThrows: new Error("dlopen failed: file not found"),
+    });
+    const bridgeMissing = createBloodhoundBridge({ ctypes: missingMock.ctypes });
+    const resMissing = bridgeMissing.init("/tmp/prof", "/missing/lib.dylib");
+    assert.equal(resMissing.ok, false);
+    assert.match(resMissing.degradedReason, /dylib-open-failed/);
+    assert.equal(bridgeMissing.isReady, false);
+
+    // Degraded calls must never throw
+    assert.deepEqual(bridgeMissing.listWorkspaces(), []);
+    assert.equal(bridgeMissing.switchWorkspace(1, 1), null);
+    assert.deepEqual(bridgeMissing.pollSuspender(1000, { normalMs: 1, warnMs: 1, criticalMs: 1 }), []);
+    assert.deepEqual(bridgeMissing.search("docs"), []);
+    assert.equal(bridgeMissing.upsertTab({ windowId: 1, key: "t1" }).code, BH_ERR.INVALID_HANDLE);
+    assert.equal(bridgeMissing.closeTab("t1").code, BH_ERR.INVALID_HANDLE);
+    assert.equal(bridgeMissing.setEssential("t1", "A", "https://a", 0, true).code, BH_ERR.INVALID_HANDLE);
+    assert.equal(bridgeMissing.mutateSplit(1, 1, { op: "create", tab_keys: ["a", "b"] }).ok, false);
+    assert.doesNotThrow(() => bridgeMissing.shutdown());
+
+    const badAbiMock = createMockCtypes({ abiVersion: 99 });
+    const bridgeBadAbi = createBloodhoundBridge({ ctypes: badAbiMock.ctypes });
+    const resBadAbi = bridgeBadAbi.init("/tmp/prof", "/tmp/libbloodhound.dylib");
+    assert.equal(resBadAbi.ok, false);
+    assert.match(resBadAbi.degradedReason, /abi-mismatch.*99/);
+    assert.equal(badAbiMock.getClosed(), 1);
+
+    const zeroHandleMock = createMockCtypes({ initHandle: 0 });
+    const bridgeZero = createBloodhoundBridge({ ctypes: zeroHandleMock.ctypes });
+    const resZero = bridgeZero.init("/tmp/prof", "/tmp/libbloodhound.dylib");
+    assert.equal(resZero.ok, false);
+    assert.equal(resZero.degradedReason, "bh-init-failed");
+    assert.equal(zeroHandleMock.getClosed(), 1);
+  });
+
+  it("binds all 14 symbols and always frees native strings via bh_str_free", () => {
+    const mock = createMockCtypes({
+      jsonResponses: {
+        workspaceList: "{not valid json",
+      },
+    });
+    const bridge = createBloodhoundBridge({ ctypes: mock.ctypes });
+    const initRes = bridge.init("/tmp/prof", "/tmp/libbloodhound.dylib");
+    assert.deepEqual(initRes, { ok: true, degradedReason: null });
+    assert.equal(bridge.isReady, true);
+
+    assert.deepEqual(bridge.listWorkspaces(), []);
+    assert.equal(mock.freedPtrs.length, 1);
+
+    const created = bridge.createWorkspace("Work", "briefcase", "blue", 3);
+    assert.deepEqual(created, { ok: true, code: BH_OK, id: 7 });
+
+    const switched = bridge.switchWorkspace(1, 7);
+    assert.deepEqual(switched, { window_id: 1, workspace_id: 7, tab_keys: ["tab-1"] });
+
+    const upRes = bridge.upsertTab({
+      windowId: 1,
+      workspaceId: 7,
+      userContextId: 3,
+      key: "tab-1",
+      title: "Docs",
+      url: "https://example.com",
+      nowMs: 1234,
+      flags: { pinned: true, active: true },
+    });
+    assert.equal(upRes.ok, true);
+    const upsertCall = mock.calls.find((c) => c[0] === "bh_tab_upsert");
+    assert.equal(upsertCall[9], BH_TAB_FLAGS.PINNED | BH_TAB_FLAGS.ACTIVE);
+
+    assert.equal(bridge.setEssential("tab-1", "Docs", "https://example.com", 0, true).ok, true);
+    assert.deepEqual(bridge.mutateSplit(1, 7, { op: "create", tab_keys: ["tab-1", "tab-2"] }), {
+      ok: true,
+      code: BH_OK,
+      splitId: 3,
+    });
+    assert.deepEqual(
+      bridge.pollSuspender(5000, { normalMs: 1000, warnMs: 500, criticalMs: 100 }),
+      ["tab-old"]
+    );
+    assert.equal(bridge.search("doc", 10)[0].id_or_key, "tab-1");
+    assert.equal(bridge.closeTab("tab-1").ok, true);
+    assert.equal(bridge.saveState().ok, true);
+
+    // Every JSON-returning call freed its pointer (list, switch, poll, search = 4)
+    assert.equal(mock.freedPtrs.length, 4);
+
+    bridge.shutdown();
+    assert.equal(bridge.isReady, false);
+    assert.equal(mock.getClosed(), 1);
+    assert.ok(mock.calls.some((c) => c[0] === "bh_destroy" && c[1] === 42));
+
+    // Also verify bh_str_free runs if readString throws
+    const throwMock = createMockCtypes({ readStringThrows: true });
+    const bridgeThrow = createBloodhoundBridge({ ctypes: throwMock.ctypes });
+    bridgeThrow.init("/tmp/prof", "/tmp/libbloodhound.dylib");
+    assert.deepEqual(bridgeThrow.search("x"), []);
+    assert.equal(throwMock.freedPtrs.length, 1);
+  });
+});
+
+describe("BloodhoundWorkspaces", () => {
+  it("BloodhoundWorkspaces recovers missing container and attaches orphaned tab", () => {
+    const identities = new Map([[2, { userContextId: 2, name: "Existing" }]]);
+    let nextCid = 12;
+    const createdContainers = [];
+    const ContextualIdentityService = {
+      getPublicIdentityFromId: (id) => identities.get(id) ?? null,
+      create: (name, icon, color) => {
+        const identity = { userContextId: nextCid++, name, icon, color };
+        identities.set(identity.userContextId, identity);
+        createdContainers.push(identity);
+        return identity;
+      },
+    };
+
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+
+    const upserts = [];
+    const workspacesList = [
+      { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+      { id: 2, name: "Work", icon: "briefcase", color: "blue", user_context_id: 5 },
+    ];
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => workspacesList,
+      upsertTab: (args) => {
+        upserts.push(args);
+        return { ok: true, code: BH_OK };
+      },
+      switchWorkspace: (windowId, workspaceId) => ({
+        window_id: windowId,
+        workspace_id: workspaceId,
+        tab_keys: [],
+      }),
+      createWorkspace: () => ({ ok: true, code: BH_OK, id: 3 }),
+    };
+
+    const hiddenTabs = [];
+    const shownTabs = [];
+    const addedTabs = [];
+    const orphanedTab = {
+      userContextId: 99,
+      label: "Restored",
+      linkedBrowser: { currentURI: { spec: "https://example.org" } },
+      getAttribute: (k) => (k === "usercontextid" ? "99" : null),
+      hidden: false,
+    };
+    const essentialTab = {
+      userContextId: 0,
+      label: "Mail",
+      essential: true,
+      linkedBrowser: { currentURI: { spec: "https://mail.example" } },
+      getAttribute: () => "0",
+      hidden: false,
+    };
+    const workTab = {
+      userContextId: 12,
+      label: "Jira",
+      linkedBrowser: { currentURI: { spec: "https://jira.example" } },
+      getAttribute: (k) => (k === "usercontextid" ? "12" : null),
+      hidden: false,
+    };
+    const gBrowser = {
+      tabs: [orphanedTab, essentialTab, workTab],
+      hideTab: (tab) => {
+        tab.hidden = true;
+        hiddenTabs.push(tab);
+      },
+      showTab: (tab) => {
+        tab.hidden = false;
+        shownTabs.push(tab);
+      },
+      addTab: (url, opts) => {
+        addedTabs.push({ url, opts });
+        return { url, ...opts };
+      },
+    };
+
+    let counter = 0;
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      contextualIdentityService: ContextualIdentityService,
+      sessionStore: SessionStore,
+      generateKey: () => `bh-key-${++counter}`,
+    });
+
+    const recovered = manager.reconcileContainers();
+    // Default container 0 must NOT be recreated; missing container 5 MUST be recreated as 12
+    assert.equal(createdContainers.length, 1);
+    assert.equal(createdContainers[0].name, "Work");
+    assert.equal(recovered.length, 1);
+    assert.deepEqual(recovered[0], {
+      workspaceId: 2,
+      oldUserContextId: 5,
+      newUserContextId: 12,
+    });
+    assert.equal(manager.getContainerForWorkspace(2), 12);
+    assert.equal(manager.getContainerForWorkspace(1), 0);
+
+    manager.reconcileWindowTabs(1, gBrowser);
+
+    // Stable key persisted via SessionStore
+    const orphanKey = SessionStore.getTabValue(orphanedTab, TAB_KEY_ATTR);
+    assert.equal(orphanKey, "bh-key-1");
+
+    // Orphaned restored tab assigned to default workspace (1), never hidden on default workspace
+    const orphanUpsert = upserts.find((u) => u.key === orphanKey);
+    assert.equal(orphanUpsert.workspaceId, 1);
+    assert.equal(orphanUpsert.userContextId, 0);
+
+    // Switch to default workspace 1: orphanedTab & essentialTab visible, workTab hidden
+    manager.switchWorkspace(1, 1, gBrowser);
+    assert.equal(orphanedTab.hidden, false);
+    assert.equal(essentialTab.hidden, false);
+    assert.equal(workTab.hidden, true);
+    assert.ok(hiddenTabs.includes(workTab));
+    assert.ok(shownTabs.includes(orphanedTab));
+
+    // Switch to Work (2): opens new tabs in live recovered container 12, essentialTab stays visible
+    manager.switchWorkspace(1, 2, gBrowser);
+    assert.equal(essentialTab.hidden, false);
+    assert.equal(workTab.hidden, false);
+    assert.equal(orphanedTab.hidden, true);
+
+    manager.openTabInActiveWorkspace(1, "https://work.example", gBrowser);
+    assert.equal(addedTabs[0].opts.userContextId, 12);
+  });
+});
+
+describe("BloodhoundSplitView", () => {
+  it("BloodhoundSplitView enforces 4-pane cap and updates flex ratios", () => {
+    const tabpanels = new FakeElement("tabpanels", "tabbrowser-tabpanels");
+    const doc = createFakeDocument({ "tabbrowser-tabpanels": tabpanels });
+    const panes = ["t1", "t2", "t3", "t4", "t5"].map((k) => {
+      const el = new FakeElement("browser");
+      el.id = `browser-${k}`;
+      tabpanels.appendChild(el);
+      return [k, el];
+    });
+    const paneMap = new Map(panes);
+
+    const mutateCalls = [];
+    const mockBridge = {
+      isReady: true,
+      mutateSplit: (windowId, workspaceId, op) => {
+        mutateCalls.push({ windowId, workspaceId, op });
+        if (op.op === "create") {
+          return { ok: true, code: BH_OK, splitId: 10 };
+        }
+        return { ok: true, code: BH_OK, splitId: op.split_id ?? 10 };
+      },
+    };
+
+    const split = createBloodhoundSplitView({
+      bridge: mockBridge,
+      document: doc,
+      getPaneElement: (key) => paneMap.get(key) ?? null,
+    });
+
+    assert.equal(MAX_SPLIT_PANES, 4);
+    const created = split.createSplit(1, 1, ["t1", "t2"]);
+    assert.equal(created.ok, true);
+    assert.equal(created.splitId, 10);
+    assert.equal(tabpanels.classList.contains(SPLIT_ACTIVE_CLASS), true);
+    assert.equal(tabpanels.getAttribute("data-bloodhound-split-count"), "2");
+    assert.equal(tabpanels.querySelectorAll(`.${SPLIT_DIVIDER_CLASS}`).length, 1);
+
+    // Reject duplicate tab
+    assert.equal(split.addPane("t2").code, BH_ERR.DUPLICATE_TAB);
+
+    // Add 3rd and 4th panes cleanly
+    assert.equal(split.addPane("t3").ok, true);
+    assert.equal(split.addPane("t4").ok, true);
+    assert.equal(tabpanels.getAttribute("data-bloodhound-split-count"), "4");
+    assert.equal(tabpanels.querySelectorAll(`.${SPLIT_DIVIDER_CLASS}`).length, 3);
+
+    // 5th pane rejected cleanly
+    const fifth = split.addPane("t5");
+    assert.equal(fifth.ok, false);
+    assert.equal(fifth.code, BH_ERR.SPLIT_LIMIT);
+    assert.equal(split.getState().panes.length, 4);
+
+    // Invalid ratios rejected
+    assert.equal(split.resizePanes([0.5, 0.5]).code, BH_ERR.INVALID_RATIO);
+    assert.equal(split.resizePanes([0, 1, 1, 1]).code, BH_ERR.INVALID_RATIO);
+
+    // Valid ratios update flex styles (normalized)
+    const resized = split.resizePanes([2, 1, 1, 1]);
+    assert.equal(resized.ok, true);
+    assert.equal(paneMap.get("t1").style.flex, "0.4 1 0%");
+    assert.equal(paneMap.get("t2").style.flex, "0.2 1 0%");
+
+    // Focus keeps active pane attribute & focuses native <browser>
+    split.focusPane("t3");
+    assert.equal(paneMap.get("t3").getAttribute("data-bloodhound-split-focused"), "true");
+    assert.equal(paneMap.get("t3").focused, true);
+    assert.equal(paneMap.get("t1").hasAttribute("data-bloodhound-split-focused"), false);
+
+    // Remove down to 2 panes keeps split active
+    assert.equal(split.removePane("t4").ok, true);
+    assert.equal(split.removePane("t3").ok, true);
+    assert.equal(tabpanels.classList.contains(SPLIT_ACTIVE_CLASS), true);
+    assert.equal(tabpanels.querySelectorAll(`.${SPLIT_DIVIDER_CLASS}`).length, 1);
+
+    // Remove down to 1 pane dissolves split and removes class/styles/dividers
+    assert.equal(split.removePane("t2").ok, true);
+    assert.equal(tabpanels.classList.contains(SPLIT_ACTIVE_CLASS), false);
+    assert.equal(tabpanels.hasAttribute("data-bloodhound-split-count"), false);
+    assert.equal(tabpanels.querySelectorAll(`.${SPLIT_DIVIDER_CLASS}`).length, 0);
+    assert.equal(paneMap.get("t1").style.flex, "");
+    assert.equal(paneMap.get("t1").hasAttribute("data-bloodhound-split-pane"), false);
+    assert.ok(mutateCalls.some((c) => c.op.op === "resize"));
+  });
+});
+
+describe("BloodhoundSuspender", () => {
+  it("BloodhoundSuspender discards only tab keys returned by Blood core", () => {
+    const prefs = new Map([
+      [SUSPENDER_PREFS.normalIdleMs, 900000],
+      [SUSPENDER_PREFS.warnIdleMs, 180000],
+      [SUSPENDER_PREFS.criticalIdleMs, 30000],
+      [SUSPENDER_PREFS.pollIntervalMs, 30000],
+    ]);
+    assert.equal(SUSPENDER_PREFS.normalIdleMs, "bloodhound.suspender.normalIdleMs");
+    assert.equal(SUSPENDER_PREFS.warnIdleMs, "bloodhound.suspender.warnIdleMs");
+    assert.equal(SUSPENDER_PREFS.criticalIdleMs, "bloodhound.suspender.criticalIdleMs");
+    assert.equal(SUSPENDER_PREFS.pollIntervalMs, "bloodhound.suspender.pollIntervalMs");
+
+    const pollCalls = [];
+    const mockBridge = {
+      isReady: true,
+      pollSuspender: (nowMs, thresholds) => {
+        pollCalls.push({ nowMs, thresholds });
+        return ["tab-a", "tab-missing", "tab-already-discarded", "tab-b"];
+      },
+    };
+
+    const tabA = { key: "tab-a", hasAttribute: () => false };
+    const tabB = { key: "tab-b", hasAttribute: () => false };
+    const tabDiscarded = {
+      key: "tab-already-discarded",
+      hasAttribute: (k) => k === "discarded",
+    };
+    const tabsByKey = new Map([
+      ["tab-a", tabA],
+      ["tab-b", tabB],
+      ["tab-already-discarded", tabDiscarded],
+    ]);
+
+    const discarded = [];
+    const gBrowser = {
+      discardBrowser: (tab) => discarded.push(tab.key),
+    };
+
+    let scheduled = null;
+    let clearedId = null;
+    const suspender = createBloodhoundSuspender({
+      bridge: mockBridge,
+      gBrowser,
+      findTabByKey: (key) => tabsByKey.get(key) ?? null,
+      getIntPref: (name, fallback) => prefs.get(name) ?? fallback,
+      setIntervalFn: (fn, ms) => {
+        scheduled = { fn, ms, id: 77 };
+        return 77;
+      },
+      clearIntervalFn: (id) => {
+        clearedId = id;
+      },
+    });
+
+    const result = suspender.pollOnce(55555);
+    assert.deepEqual(pollCalls[0], {
+      nowMs: 55555,
+      thresholds: { normalMs: 900000, warnMs: 180000, criticalMs: 30000 },
+    });
+    assert.deepEqual(discarded, ["tab-a", "tab-b"]);
+    assert.deepEqual(result.discarded, ["tab-a", "tab-b"]);
+    assert.deepEqual(result.skipped, ["tab-missing", "tab-already-discarded"]);
+
+    suspender.start();
+    assert.equal(scheduled.ms, 30000);
+    suspender.stop();
+    assert.equal(clearedId, 77);
+  });
+});
+
+describe("bloodhound-sidebar controller", () => {
+  it("handles compact auto-hide, popup pinning, workspace switching, and Cmd+K quick-switcher", () => {
+    const sidebar = new FakeElement("vbox", "bloodhound-sidebar");
+    const edge = new FakeElement("hbox", "bloodhound-sidebar-edge");
+    const essentials = new FakeElement("hbox", "bloodhound-essentials");
+    const workspaceSwitcher = new FakeElement("hbox", "bloodhound-workspace-switcher");
+    const quickSwitcher = new FakeElement("vbox", "bloodhound-quick-switcher");
+    quickSwitcher.hidden = true;
+    const quickInput = new FakeElement("input", "bloodhound-quick-switcher-input");
+    const quickResults = new FakeElement("vbox", "bloodhound-quick-switcher-results");
+
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-sidebar-edge": edge,
+      "bloodhound-essentials": essentials,
+      "bloodhound-workspace-switcher": workspaceSwitcher,
+      "bloodhound-quick-switcher": quickSwitcher,
+      "bloodhound-quick-switcher-input": quickInput,
+      "bloodhound-quick-switcher-results": quickResults,
+    });
+    const win = new FakeElement("window");
+    const searchQueries = [];
+    const activated = [];
+    const switchedWorkspaces = [];
+
+    const controller = createSidebarController({
+      document: doc,
+      window: win,
+      bridge: {
+        isReady: true,
+        listWorkspaces: () => [
+          { id: 1, name: "Personal", icon: "", color: "blue", user_context_id: 0 },
+          { id: 2, name: "Work", icon: "", color: "orange", user_context_id: 2 },
+        ],
+        search: (query, limit) => {
+          searchQueries.push({ query, limit });
+          return [
+            { kind: "tab", id_or_key: "t1", title: "Blood Docs", subtitle: "https://blood", score: 50 },
+            { kind: "workspace", id_or_key: "2", title: "Work", subtitle: "", score: 30 },
+          ];
+        },
+      },
+      getBoolPref: (name, fallback) =>
+        name === SIDEBAR_COMPACT_PREF ? true : fallback,
+      onActivateResult: (item) => activated.push(item),
+      onSwitchWorkspace: (id) => switchedWorkspaces.push(id),
+    });
+
+    controller.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    // Hover edge reveals compact sidebar
+    edge.dispatchEvent({ type: "pointerenter" });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+
+    // Extension popup open pins sidebar open even when pointer leaves
+    controller.setExtensionPopupOpen(true);
+    assert.equal(sidebar.getAttribute("data-popup-open"), "true");
+    sidebar.dispatchEvent({ type: "pointerleave" });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+
+    // Closing popup allows compact sidebar to auto-hide again
+    controller.setExtensionPopupOpen(false);
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    // Cmd+Shift+S toggles compact reveal
+    win.dispatchEvent({ type: "keydown", metaKey: true, shiftKey: true, key: "S" });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+
+    // Essentials and workspace switcher render
+    controller.renderEssentials([{ key: "e1", title: "Mail", url: "https://mail" }]);
+    assert.equal(essentials.children.length, 1);
+    controller.renderWorkspaces(1);
+    assert.equal(workspaceSwitcher.children.length, 2);
+    workspaceSwitcher.children[1].dispatchEvent({ type: "click" });
+    assert.deepEqual(switchedWorkspaces, [2]);
+
+    // Cmd+K opens quick-switcher, searches Blood core, navigates and selects
+    win.dispatchEvent({ type: "keydown", metaKey: true, key: "k" });
+    assert.equal(quickSwitcher.hidden, false);
+    quickInput.value = "bl";
+    quickInput.dispatchEvent({ type: "input" });
+    assert.deepEqual(searchQueries[searchQueries.length - 1], { query: "bl", limit: 20 });
+    assert.equal(quickResults.children.length, 2);
+
+    quickInput.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+    quickInput.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.equal(quickSwitcher.hidden, true);
+    assert.equal(activated[0].id_or_key, "2");
+    assert.equal(activated[0].kind, "workspace");
+
+    // Escape closes quick-switcher
+    controller.openQuickSwitcher();
+    assert.equal(quickSwitcher.hidden, false);
+    quickInput.dispatchEvent({ type: "keydown", key: "Escape" });
+    assert.equal(quickSwitcher.hidden, true);
+
+    // Explicit mode switching
+    controller.setMode("collapsed");
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    controller.setMode("expanded");
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+
+    controller.destroy();
+  });
+});

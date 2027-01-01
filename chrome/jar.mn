@@ -1,0 +1,12 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+browser.jar:
+% content bloodhound %content/bloodhound/
+  content/bloodhound/bloodhound-sidebar.js                     (content/bloodhound-sidebar.js)
+  content/bloodhound/bloodhound-sidebar.css                    (content/bloodhound-sidebar.css)
+  content/bloodhound/modules/BloodhoundBridge.sys.mjs          (modules/BloodhoundBridge.sys.mjs)
+  content/bloodhound/modules/BloodhoundWorkspaces.sys.mjs      (modules/BloodhoundWorkspaces.sys.mjs)
+  content/bloodhound/modules/BloodhoundSplitView.sys.mjs       (modules/BloodhoundSplitView.sys.mjs)
+  content/bloodhound/modules/BloodhoundSuspender.sys.mjs       (modules/BloodhoundSuspender.sys.mjs)
