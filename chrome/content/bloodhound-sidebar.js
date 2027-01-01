@@ -530,21 +530,14 @@ export function mountSingleToolbarSlots(doc) {
   }
   if (extSlot) {
     moveExtensionWidgets(doc.getElementById("nav-bar-customization-target"), extSlot);
-    moveExtensionWidgets(doc.getElementById("unified-extensions-area"), extSlot);
   }
 }
 
 export function observeExtensionToolbarWidgets(doc, { MutationObserverImpl } = {}) {
   const Observer = MutationObserverImpl ?? globalThis.MutationObserver ?? null;
   const extSlot = doc?.getElementById?.("bloodhound-extensions-slot");
-  if (!Observer || !extSlot) {
-    return () => {};
-  }
-  const targets = [
-    doc.getElementById("nav-bar-customization-target"),
-    doc.getElementById("unified-extensions-area"),
-  ].filter(Boolean);
-  if (targets.length === 0) {
+  const navTarget = doc?.getElementById?.("nav-bar-customization-target");
+  if (!Observer || !extSlot || !navTarget) {
     return () => {};
   }
   const observer = new Observer((mutations) => {
@@ -556,9 +549,7 @@ export function observeExtensionToolbarWidgets(doc, { MutationObserverImpl } = {
       }
     }
   });
-  for (const target of targets) {
-    observer.observe(target, { childList: true });
-  }
+  observer.observe(navTarget, { childList: true });
   return () => observer.disconnect();
 }
 
@@ -738,9 +729,16 @@ async function runLiveSelfTest(mode, ctx) {
       const foundOpen = bridge.search("BloodhoundLifeProbe", 10).some((r) => r.id_or_key === lifeKey);
       check("lifecycle-tab-open-attr", Boolean(lifeKey) && foundOpen, `key=${lifeKey}`);
       gBrowser.removeTab(lifeTab);
+      const rowRemovedImmediately = !doc.querySelector(
+        `#bloodhound-tab-list .bloodhound-tab-row[data-tab-key="${lifeKey}"]`
+      );
       await tick();
       const stillThere = bridge.search("BloodhoundLifeProbe", 10).some((r) => r.id_or_key === lifeKey);
-      check("lifecycle-tab-close", !stillThere, `removed=${lifeKey}`);
+      check(
+        "lifecycle-tab-close",
+        rowRemovedImmediately && !stillThere,
+        `removed=${lifeKey} immediateDomGone=${rowRemovedImmediately}`
+      );
 
       // 3. Container-backed workspace creation + #bloodhound-tab-list render
       const workWs = workspaces.createWorkspace({ name: "Work", icon: "briefcase", color: "orange" });
@@ -877,6 +875,51 @@ async function runLiveSelfTest(mode, ctx) {
   }
 }
 
+export function collectSidebarSections(
+  tabs = [],
+  activeWsId,
+  { getTabKey, getWorkspaceForContainer }
+) {
+  const essentials = [];
+  const pinned = [];
+  const regularTabs = [];
+  for (const tab of tabs) {
+    if (!tab || tab.closing) {
+      continue;
+    }
+    const key = getTabKey(tab);
+    if (!key) {
+      continue;
+    }
+    const entry = {
+      key,
+      title: tab.label ?? "",
+      url: tab.linkedBrowser?.currentURI?.spec ?? "",
+      audible: Boolean(tab.soundPlaying || tab.hasAttribute?.("soundplaying")),
+      discarded: Boolean(tab.hasAttribute?.("discarded")),
+      tab,
+    };
+    const isEssential = Boolean(
+      tab.essential ||
+        tab.hasAttribute?.("bloodhound-essential") ||
+        tab.getAttribute?.("data-bloodhound-essential") === "true"
+    );
+    if (isEssential) {
+      essentials.push(entry);
+    } else {
+      const cid = Number(tab.getAttribute?.("usercontextid") ?? tab.userContextId ?? 0);
+      if (getWorkspaceForContainer(cid) === activeWsId) {
+        if (tab.pinned) {
+          pinned.push(entry);
+        } else {
+          regularTabs.push(entry);
+        }
+      }
+    }
+  }
+  return { essentials, pinned, regularTabs };
+}
+
 function bootstrapInFirefox() {
   if (
     typeof globalThis.ChromeUtils?.importESModule !== "function" ||
@@ -958,47 +1001,15 @@ function bootstrapInFirefox() {
         findTabByKey: (key) => workspaces.findTabByKey(globalThis.gBrowser, key),
       });
 
-      const isEssentialTab = (tab) =>
-        Boolean(
-          tab?.essential ||
-            tab?.hasAttribute?.("bloodhound-essential") ||
-            tab?.getAttribute?.("data-bloodhound-essential") === "true"
-        );
-
       const renderSidebarSections = (activeWsId) => {
         const activeId = activeWsId ?? workspaces.getActiveWorkspaceId(windowId);
         const tabs = globalThis.gBrowser?.tabs ?? [];
         const activeTab = globalThis.gBrowser?.selectedTab ?? null;
-        const activeKey = activeTab ? workspaces.getTabKey(activeTab) : "";
-        const essentials = [];
-        const pinned = [];
-        const regularTabs = [];
-        for (const tab of tabs) {
-          const key = workspaces.getTabKey(tab);
-          if (!key) {
-            continue;
-          }
-          const entry = {
-            key,
-            title: tab.label ?? "",
-            url: tab.linkedBrowser?.currentURI?.spec ?? "",
-            audible: Boolean(tab.soundPlaying || tab.hasAttribute?.("soundplaying")),
-            discarded: Boolean(tab.hasAttribute?.("discarded")),
-            tab,
-          };
-          if (isEssentialTab(tab)) {
-            essentials.push(entry);
-          } else {
-            const cid = Number(tab.getAttribute?.("usercontextid") ?? tab.userContextId ?? 0);
-            if (workspaces.getWorkspaceForContainer(cid) === activeId) {
-              if (tab.pinned) {
-                pinned.push(entry);
-              } else {
-                regularTabs.push(entry);
-              }
-            }
-          }
-        }
+        const activeKey = activeTab && !activeTab.closing ? workspaces.getTabKey(activeTab) : "";
+        const { essentials, pinned, regularTabs } = collectSidebarSections(tabs, activeId, {
+          getTabKey: (tab) => workspaces.getTabKey(tab),
+          getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+        });
         controller.renderEssentials(essentials);
         controller.renderPinnedTabs(pinned, {
           onSelect: (item) => {

@@ -25,6 +25,7 @@ import {
 } from "../modules/BloodhoundSuspender.sys.mjs";
 import {
   SIDEBAR_COMPACT_PREF,
+  collectSidebarSections,
   createSidebarController,
   mountSingleToolbarSlots,
   observeExtensionToolbarWidgets,
@@ -1030,24 +1031,31 @@ describe("bloodhound-sidebar controller", () => {
     controller.destroy();
   });
 
-  it("moves existing and newly added extension toolbar buttons into #bloodhound-extensions-slot", () => {
+  it("moves only pinned nav-bar extension buttons and leaves #unified-extensions-area untouched", () => {
     const navSlot = new FakeElement("div", "bloodhound-nav-slot");
     const urlbarSlot = new FakeElement("div", "bloodhound-urlbar-slot");
     const extSlot = new FakeElement("div", "bloodhound-extensions-slot");
     const navTarget = new FakeElement("hbox", "nav-bar-customization-target");
+    const unifiedPanel = new FakeElement("panel", "unified-extensions-panel");
+    const unifiedArea = new FakeElement("vbox", "unified-extensions-area");
+    unifiedPanel.appendChild(unifiedArea);
     const backBtn = new FakeElement("toolbarbutton", "back-button");
     const fwdBtn = new FakeElement("toolbarbutton", "forward-button");
     const stopBtn = new FakeElement("toolbaritem", "stop-reload-button");
     const urlbar = new FakeElement("toolbaritem", "urlbar-container");
     const unifiedBtn = new FakeElement("toolbarbutton", "unified-extensions-button");
     const ublockBtn = new FakeElement("toolbarbutton", "ublock0_raymondhill_net-browser-action");
+    const unpinnedBtn = new FakeElement("toolbaritem", "unpinned_ext-browser-action");
     navTarget.appendChild(ublockBtn);
+    unifiedArea.appendChild(unpinnedBtn);
 
     const doc = createFakeDocument({
       "bloodhound-nav-slot": navSlot,
       "bloodhound-urlbar-slot": urlbarSlot,
       "bloodhound-extensions-slot": extSlot,
       "nav-bar-customization-target": navTarget,
+      "unified-extensions-panel": unifiedPanel,
+      "unified-extensions-area": unifiedArea,
       "back-button": backBtn,
       "forward-button": fwdBtn,
       "stop-reload-button": stopBtn,
@@ -1060,25 +1068,63 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(urlbarSlot.children[0], urlbar);
     assert.equal(extSlot.children[0], unifiedBtn);
     assert.equal(extSlot.children[1], ublockBtn);
+    // Unpinned extension stays inside #unified-extensions-area / #unified-extensions-panel
+    assert.equal(unifiedArea.children.length, 1);
+    assert.equal(unifiedArea.children[0], unpinnedBtn);
+    assert.equal(unpinnedBtn.parentNode, unifiedArea);
+    assert.equal(unifiedArea.parentNode, unifiedPanel);
 
     let observerCb = null;
+    const observedTargets = [];
     let disconnected = false;
     class FakeObserver {
       constructor(cb) {
         observerCb = cb;
       }
-      observe() {}
+      observe(target) {
+        observedTargets.push(target);
+      }
       disconnect() {
         disconnected = true;
       }
     }
     const stop = observeExtensionToolbarWidgets(doc, { MutationObserverImpl: FakeObserver });
+    assert.deepEqual(observedTargets, [navTarget]);
     const darkReaderBtn = new FakeElement("toolbarbutton", "addon_darkreader_org-browser-action");
     navTarget.appendChild(darkReaderBtn);
     observerCb([{ addedNodes: [darkReaderBtn] }]);
     assert.equal(extSlot.children[2], darkReaderBtn);
     stop();
     assert.equal(disconnected, true);
+  });
+
+  it("skips closing tabs in collectSidebarSections so TabClose renders no ghost row", () => {
+    const liveTab = {
+      key: "t-live",
+      label: "Live",
+      closing: false,
+      pinned: false,
+      userContextId: 0,
+      getAttribute: () => "0",
+      hasAttribute: () => false,
+    };
+    const closingTab = {
+      key: "t-closing",
+      label: "Closing",
+      closing: true,
+      pinned: false,
+      userContextId: 0,
+      getAttribute: () => "0",
+      hasAttribute: () => false,
+    };
+    const sections = collectSidebarSections([liveTab, closingTab], 1, {
+      getTabKey: (tab) => tab.key,
+      getWorkspaceForContainer: () => 1,
+    });
+    assert.deepEqual(
+      sections.regularTabs.map((t) => t.key),
+      ["t-live"]
+    );
   });
 
   it("forwards TabOpen, TabClose, TabSelect, TabAttrModified, and SSWindowStateReady with debounced save", () => {
