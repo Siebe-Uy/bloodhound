@@ -692,6 +692,7 @@ priv fn search_kind_str(kind: core.search.SearchKind) -> str {
         .Tab => "tab"
         .Workspace => "workspace"
         .Essential => "essential"
+        .Folder => "folder"
     }
 }
 
@@ -765,6 +766,7 @@ test "json encoders emit valid deterministic payloads" {
     ]
     let search_json = encode_search_hits_json(hits).to_str()?
     assert search_json == "[{\"kind\":\"tab\",\"id_or_key\":\"t1\",\"title\":\"Docs\",\"subtitle\":\"https://example.com\",\"score\":36}]"
+    assert search_kind_str(core.search.SearchKind.Folder) == "folder"
 }
 
 test "apply_split_op validates malformed input and enforces 4-pane cap" {

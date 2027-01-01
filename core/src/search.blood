@@ -10,6 +10,7 @@ pub enum SearchKind {
     Tab
     Workspace
     Essential
+    Folder
 }
 
 @derive(Eq, Show)
@@ -156,6 +157,20 @@ pub fn search_state(
             })
         }
     }
+    for folder in state.folders {
+        if fuzzy_score(query, folder.name) is .Some(score) {
+            ranked.push(RankedHit {
+                hit: SearchHit {
+                    kind: SearchKind.Folder,
+                    id_or_key: "${folder.id}",
+                    title: folder.name.clone(),
+                    subtitle: workspace_name(state.workspaces, folder.workspace_id),
+                    score,
+                },
+                last_active_ms: 0,
+            })
+        }
+    }
     finalize_hits(mut ranked, limit)
 }
 
@@ -227,11 +242,21 @@ priv fn clamp_i32(value: i64) -> i32 {
     }
 }
 
+priv fn workspace_name(workspaces: Vec<core.model.Workspace>, workspace_id: u64) -> str {
+    for ws in workspaces {
+        if ws.id == workspace_id {
+            return ws.name.clone()
+        }
+    }
+    ""
+}
+
 priv fn kind_rank(kind: SearchKind) -> u64 {
     match kind {
         .Tab => 0
         .Workspace => 1
         .Essential => 2
+        .Folder => 3
     }
 }
 
@@ -420,4 +445,22 @@ test "fuzzy_score performs zero heap allocations" {
     assert score_zero_alloc("🚀", "Launch 🚀 Notes").is_some()
     assert score_zero_alloc("é", "è").is_none()
     assert score_zero_alloc("abc", "ab").is_none()
+}
+
+test "search_state matches folders and returns workspace name as subtitle" {
+    let state = core.state.CoreState.new()
+    let ws_work = state.create_workspace("Work", "briefcase", "blue", 2)
+    let .Ok(folder_id) = (try state.create_folder(ws_work, "Design Docs")) else {
+        assert false
+        return
+    }
+    let hits = search_state(state, "desdoc", 10)
+    let .Some(hit) = find_hit(hits, SearchKind.Folder, "${folder_id}") else {
+        assert false
+        return
+    }
+    assert hit.kind == SearchKind.Folder
+    assert hit.id_or_key == "${folder_id}"
+    assert hit.title == "Design Docs"
+    assert hit.subtitle == "Work"
 }
