@@ -54,19 +54,21 @@ uint32_t bh_macos_mem_pressure_level(void) {
     }
     uint64_t total_kb = 0;
     uint64_t avail_kb = 0;
+    int has_avail = 0;
     char line[256];
     while (fgets(line, sizeof(line), meminfo) != NULL) {
         if (strncmp(line, "MemTotal:", 9) == 0) {
             total_kb = strtoull(line + 9, NULL, 10);
         } else if (strncmp(line, "MemAvailable:", 13) == 0) {
             avail_kb = strtoull(line + 13, NULL, 10);
+            has_avail = 1;
         }
-        if (total_kb > 0 && avail_kb > 0) {
+        if (total_kb > 0 && has_avail) {
             break;
         }
     }
     fclose(meminfo);
-    if (total_kb == 0) {
+    if (total_kb == 0 || !has_avail) {
         return 0;
     }
     uint64_t avail_pct = (avail_kb * 100) / total_kb;
@@ -110,7 +112,8 @@ uint64_t bh_macos_process_rss_bytes(void) {
     fclose(f);
     return rss_kb * 1024ULL;
 #elif defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS pmc;
+    PROCESS_MEMORY_COUNTERS pmc = {0};
+    pmc.cb = sizeof(pmc);
     if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
         return 0;
     }

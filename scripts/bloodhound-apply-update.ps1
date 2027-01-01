@@ -8,8 +8,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$TargetDir = $TargetDir.TrimEnd('\', '/')
+$StagedDir = $StagedDir.TrimEnd('\', '/')
+$StagingRoot = $StagingRoot.TrimEnd('\', '/')
+
 if ($ParentPid -le 1) {
     Write-Error "ParentPid must be > 1"
+    exit 2
+}
+
+if ([string]::IsNullOrWhiteSpace($TargetDir) -or $TargetDir -match '^[A-Za-z]:$') {
+    Write-Error "Invalid TargetDir: $TargetDir"
     exit 2
 }
 
@@ -39,9 +48,15 @@ $BackupDir = "$TargetDir.old.$ParentPid"
 if (Test-Path -LiteralPath $NewDir) { Remove-Item -LiteralPath $NewDir -Recurse -Force }
 if (Test-Path -LiteralPath $BackupDir) { Remove-Item -LiteralPath $BackupDir -Recurse -Force }
 
-# Stage onto target volume before touching TargetDir.
+# Stage onto target volume before touching TargetDir (Copy-Item fallback if cross-volume).
 try {
-    Move-Item -LiteralPath $StagedDir -Destination $NewDir
+    $srcRoot = [System.IO.Path]::GetPathRoot($StagedDir)
+    $dstRoot = [System.IO.Path]::GetPathRoot($TargetDir)
+    if ($srcRoot -ieq $dstRoot) {
+        Move-Item -LiteralPath $StagedDir -Destination $NewDir
+    } else {
+        Copy-Item -LiteralPath $StagedDir -Destination $NewDir -Recurse -Force
+    }
 } catch {
     if (Test-Path -LiteralPath $NewDir) { Remove-Item -LiteralPath $NewDir -Recurse -Force -ErrorAction SilentlyContinue }
     Write-Error "Failed to stage update alongside target: $_"
@@ -52,9 +67,14 @@ Move-Item -LiteralPath $TargetDir -Destination $BackupDir
 try {
     Move-Item -LiteralPath $NewDir -Destination $TargetDir
 } catch {
-    Move-Item -LiteralPath $BackupDir -Destination $TargetDir -ErrorAction SilentlyContinue
+    $swapErr = $_
+    try {
+        Move-Item -LiteralPath $BackupDir -Destination $TargetDir
+        Write-Error "Failed to move staged update into place; restored backup: $swapErr"
+    } catch {
+        Write-Error "Failed to move staged update AND failed to restore backup from $BackupDir: $_ (original: $swapErr)"
+    }
     if (Test-Path -LiteralPath $NewDir) { Remove-Item -LiteralPath $NewDir -Recurse -Force -ErrorAction SilentlyContinue }
-    Write-Error "Failed to move staged update into place; restored backup: $_"
     exit 1
 }
 
@@ -69,4 +89,8 @@ if ($env:BLOODHOUND_SKIP_RELAUNCH -ne "1") {
     if (Test-Path -LiteralPath $exe) {
         Start-Process -FilePath $exe
     }
+}
+
+if ($PSCommandPath -and ($PSCommandPath -like "*bloodhound-apply-update-*.ps1")) {
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 }

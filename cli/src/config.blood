@@ -62,6 +62,10 @@ pub fn platform_tag(platform: HostPlatform) -> str {
     "$os_str-${arch_tag(platform.arch)}"
 }
 
+pub fn ps_escape_single(raw: str) -> str {
+    raw.replace("'", "''")
+}
+
 pub fn detect_host_platform() -> HostPlatform needs { std.sys.Env, std.sys.Process } {
     let win_os = std.os.env("OS") ?? ""
     if win_os.contains("Windows") {
@@ -361,4 +365,5 @@ test "platform target triple, shared lib filename, and platform tag cover all 5 
     assert(platform_tag(lin_arm) == "linux-arm64")
     assert(platform_tag(win_x64) == "windows-x86_64")
     assert(platform_tag(win_arm) == "windows-arm64")
+    assert(ps_escape_single("C:\\Users\\O'Brien\\App") == "C:\\Users\\O''Brien\\App")
 }

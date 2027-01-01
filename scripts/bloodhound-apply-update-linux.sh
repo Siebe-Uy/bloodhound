@@ -10,9 +10,14 @@ fi
 
 MODE="$1"
 PARENT_PID="$2"
-TARGET="$3"
-STAGED="$4"
-STAGING_DIR="$5"
+TARGET="${3%/}"
+STAGED="${4%/}"
+STAGING_DIR="${5%/}"
+
+if [ -z "$TARGET" ] || [ "$TARGET" = "/" ] || [ -z "$STAGED" ]; then
+  echo "error: invalid target or staged path" >&2
+  exit 2
+fi
 
 case "$MODE" in
   --dir|--appimage) ;;
@@ -61,18 +66,29 @@ if ! mv "$STAGED" "$NEW_PATH"; then
 fi
 
 if [ "$MODE" = "--appimage" ]; then
-  chmod 755 "$NEW_PATH"
+  if ! chmod 755 "$NEW_PATH"; then
+    rm -f "$NEW_PATH" || true
+    echo "error: failed to mark AppImage executable" >&2
+    exit 1
+  fi
+  # Single atomic rename(2) on same filesystem — zero missing-file window.
+  if ! mv -f "$NEW_PATH" "$TARGET"; then
+    rm -f "$NEW_PATH" || true
+    echo "error: failed to atomically replace AppImage" >&2
+    exit 1
+  fi
+else
+  mv "$TARGET" "$BACKUP_PATH"
+  if ! mv "$NEW_PATH" "$TARGET"; then
+    mv "$BACKUP_PATH" "$TARGET" || true
+    rm -rf "$NEW_PATH" || true
+    echo "error: failed to move staged update into place; restored backup" >&2
+    exit 1
+  fi
+  rm -rf "$BACKUP_PATH"
 fi
 
-mv "$TARGET" "$BACKUP_PATH"
-if ! mv "$NEW_PATH" "$TARGET"; then
-  mv "$BACKUP_PATH" "$TARGET" || true
-  rm -rf "$NEW_PATH" || true
-  echo "error: failed to move staged update into place; restored backup" >&2
-  exit 1
-fi
-
-rm -rf "$BACKUP_PATH" "$STAGING_DIR"
+rm -rf "$STAGING_DIR"
 
 if [ "${BLOODHOUND_SKIP_RELAUNCH:-0}" != "1" ]; then
   if [ "$MODE" = "--appimage" ]; then
@@ -85,5 +101,5 @@ if [ "${BLOODHOUND_SKIP_RELAUNCH:-0}" != "1" ]; then
 fi
 
 case "$0" in
-  /tmp/bloodhound-apply-update-*) rm -f "$0" || true ;;
+  */bloodhound-apply-update-[0-9]*.sh) rm -f "$0" || true ;;
 esac

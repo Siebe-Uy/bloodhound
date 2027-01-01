@@ -18,7 +18,7 @@ touch "$STAGED_DIR/bloodhound"
 
 sleep 0.3 &
 DUMMY_PID=$!
-BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" --dir "$DUMMY_PID" "$TARGET_DIR" "$STAGED_DIR" "$STAGING_DIR"
+BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" --dir "$DUMMY_PID" "${TARGET_DIR}/" "$STAGED_DIR" "$STAGING_DIR"
 
 if [ "$(cat "$TARGET_DIR/version.txt")" != "new" ]; then
   echo "FAIL: expected new version after --dir swap" >&2

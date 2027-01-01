@@ -1622,6 +1622,13 @@ function bootstrapInFirefox() {
 export function createUpdatePillController(deps = {}) {
   const getDoc = () => deps.document ?? globalThis.document ?? null;
   const updater = deps.updater ?? null;
+  const os =
+    deps.os ??
+    (globalThis.Services?.appinfo?.OS === "Linux"
+      ? "linux"
+      : globalThis.Services?.appinfo?.OS === "WINNT"
+        ? "windows"
+        : "macos");
   const onOpenUrl = deps.onOpenUrl ?? (() => {});
   const setTimeoutFn =
     deps.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout?.(fn, ms));
@@ -1729,7 +1736,12 @@ export function createUpdatePillController(deps = {}) {
       primary.addEventListener("click", () => updater?.applyUpdateAndRestart?.());
       nodes.push(primary);
     } else if (status === "read_only") {
-      primary.textContent = "Move to Applications to update";
+      primary.textContent =
+        os === "linux"
+          ? "Update available — open release"
+          : os === "windows"
+            ? "Download update to install"
+            : "Move to Applications to update";
       primary.addEventListener("click", () => {
         if (state.releaseUrl) {
           onOpenUrl(state.releaseUrl);

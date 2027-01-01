@@ -187,7 +187,22 @@ function defaultResolveCurrentAppBundle(platform) {
     return { appPath: "", writable: false, reason: "not_in_install_dir" };
   }
   const appPath = installDir.path;
-  const writable = Boolean(installDir.isWritable?.() && installDir.parent?.isWritable?.());
+  let writable = false;
+  if (platform.os === "windows") {
+    // nsLocalFileWin::IsWritable only checks FILE_ATTRIBUTE_READONLY, not NTFS DACLs.
+    // Perform an actual create/delete probe in the parent directory so Program Files is caught.
+    try {
+      const probe = installDir.parent.clone();
+      probe.append(`.bloodhound-write-probe-${Date.now()}`);
+      probe.create(Ci.nsIFile.NORMAL_FILE_TYPE, 0o600);
+      probe.remove(false);
+      writable = true;
+    } catch {
+      writable = false;
+    }
+  } else {
+    writable = Boolean(installDir.isWritable?.() && installDir.parent?.isWritable?.());
+  }
   return {
     appPath,
     writable,
@@ -366,7 +381,9 @@ async function defaultSpawnSwapHelper({ pid, targetApp, stagedApp, stagingDir, p
   const srcScript = isLinux
     ? `${globalThis.Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.path}/bloodhound-apply-update-linux.sh`
     : `${targetApp}/Contents/Resources/bloodhound-apply-update.sh`;
-  const tmpScript = `/tmp/bloodhound-apply-update-${pid}.sh`;
+  const cacheBase = defaultGetCacheDir(platform);
+  await defaultMakeDir(cacheBase);
+  const tmpScript = `${cacheBase}/bloodhound-apply-update-${pid}.sh`;
   const bytes = await globalThis.IOUtils.read(srcScript);
   await globalThis.IOUtils.write(tmpScript, bytes);
   await globalThis.IOUtils.setPermissions(tmpScript, 0o700);
@@ -614,8 +631,6 @@ export function createBloodhoundUpdater(deps = {}) {
           : platform.os === "linux"
             ? `${stagingDir}/bloodhound`
             : `${stagingDir}\\Bloodhound`;
-    const validationPath =
-      platform.os === "macos" ? `${stagedAppPath}/Contents/MacOS` : stagedAppPath;
 
     emit({ status: "downloading", progress: 0, error: "" });
     try {
@@ -647,9 +662,22 @@ export function createBloodhoundUpdater(deps = {}) {
       if (platform.format !== "AppImage") {
         await extractArchive(archivePath, stagingDir);
       }
-      const validBundle = await pathExists(validationPath);
+      let validBundle = false;
+      if (platform.format === "AppImage") {
+        validBundle = await pathExists(stagedAppPath);
+      } else if (platform.os === "macos") {
+        validBundle = await pathExists(`${stagedAppPath}/Contents/MacOS`);
+      } else if (platform.os === "linux") {
+        validBundle =
+          (await pathExists(`${stagedAppPath}/bloodhound`)) ||
+          (await pathExists(`${stagedAppPath}/firefox`));
+      } else {
+        validBundle =
+          (await pathExists(`${stagedAppPath}\\bloodhound.exe`)) ||
+          (await pathExists(`${stagedAppPath}\\firefox.exe`));
+      }
       if (!validBundle) {
-        throw new Error(`Staged update bundle missing expected path: ${validationPath}`);
+        throw new Error(`Staged update bundle missing expected executable in: ${stagedAppPath}`);
       }
 
       emit({

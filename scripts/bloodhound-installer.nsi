@@ -1,6 +1,8 @@
 ; Per-user NSIS installer for Bloodhound Browser (Windows x86_64 / arm64)
 ; Installs to %LOCALAPPDATA%\Programs\Bloodhound (no UAC required, enables in-app self-updates).
 
+!include "LogicLib.nsh"
+
 !define APP_NAME "Bloodhound"
 !ifndef APP_VERSION
   !define APP_VERSION "0.1.0"
@@ -30,12 +32,13 @@ Section "Install"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  IfFileExists "$INSTDIR\bloodhound.exe" 0 +3
+  ${If} ${FileExists} "$INSTDIR\bloodhound.exe"
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\bloodhound.exe"
     CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\bloodhound.exe"
-    Goto +3
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\firefox.exe"
-  CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\firefox.exe"
+  ${Else}
+    CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\firefox.exe"
+    CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\firefox.exe"
+  ${EndIf}
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayVersion" "${APP_VERSION}"

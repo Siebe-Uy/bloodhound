@@ -204,12 +204,26 @@ pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMod
     }
 }
 
-priv fn sync_branding_sources(root: str, vendor: str) needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
+priv fn copy_dir_recursive(src: str, dst: str) needs { std.sys.Fs } fails { BuilderError } {
+    std.sys.Fs.make_dir_all(dst) catch { e => fail BuilderError.Io { path: dst.clone(), message: e.kind.message() } }
+    let entries = std.sys.Fs.list(src) catch { e => fail BuilderError.Io { path: src.clone(), message: e.kind.message() } }
+    for entry in entries {
+        let child_src = path_join(src, entry.name)
+        let child_dst = path_join(dst, entry.name)
+        if entry.kind == std.sys.FileKind.Dir {
+            copy_dir_recursive(child_src, child_dst)?
+        } else {
+            copy_file_atomic(child_src, child_dst)?
+        }
+    }
+}
+
+priv fn sync_branding_sources(root: str, vendor: str) needs { std.sys.Fs } fails { BuilderError } {
     let unofficial_root = path_join(vendor, "browser/branding/unofficial")
     let dst_root = path_join(vendor, "browser/branding/bloodhound")
     let dst_exists = std.sys.Fs.exists(dst_root) catch { e => fail BuilderError.Io { path: dst_root.clone(), message: e.kind.message() } }
     if !dst_exists {
-        run_inherit("cp", ["-R", unofficial_root, dst_root.clone()], root)?
+        copy_dir_recursive(unofficial_root, dst_root.clone())?
     }
 
     let files = [
@@ -477,13 +491,15 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     if mode == cli.config.BuildMode.Artifact {
         let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
         if platform.os == cli.config.HostOs.Windows {
-            run_inherit("python3", ["mach", "build"], vendor)?
+            let rev = cli.config.ps_escape_single(tc.firefox_commit)
+            let ps_cmd = "$$env:MOZ_ARTIFACT_REVISION='$rev'; python mach build; exit $$LASTEXITCODE"
+            run_inherit("powershell", ["-NoProfile", "-Command", ps_cmd], vendor)?
         } else {
             run_inherit("env", ["MOZ_ARTIFACT_REVISION=${tc.firefox_commit}", "./mach", "build"], vendor)?
         }
     } else {
         if platform.os == cli.config.HostOs.Windows {
-            run_inherit("python3", ["mach", "build"], vendor)?
+            run_inherit("python", ["mach", "build"], vendor)?
         } else {
             run_inherit("./mach", ["build"], vendor)?
         }
@@ -500,7 +516,8 @@ priv fn sha256_file(root: str, file_path: str, os: cli.config.HostOs) -> str nee
         cli.config.HostOs.MacOs => run_capture("shasum", ["-a", "256", file_path.clone()], root)?.split(" ")[0].trim().clone()
         cli.config.HostOs.Linux => run_capture("sha256sum", [file_path.clone()], root)?.split(" ")[0].trim().clone()
         cli.config.HostOs.Windows => {
-            let ps = "(Get-FileHash -Algorithm SHA256 -LiteralPath '$file_path').Hash.ToLower()"
+            let escaped = cli.config.ps_escape_single(file_path)
+            let ps = "(Get-FileHash -Algorithm SHA256 -LiteralPath '$escaped').Hash.ToLower()"
             run_capture("powershell", ["-NoProfile", "-Command", ps], root)?.trim().clone()
         }
     }
@@ -547,7 +564,8 @@ priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys
         std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root, message: e.kind.message() } }
     } else if platform.os == cli.config.HostOs.Linux {
         let staged_dir = path_join(staging_dir, "bloodhound")
-        run_inherit("cp", ["-R", app_path.clone(), staged_dir.clone()], root)?
+        // Dereference Firefox dist/bin build-tree symlinks so packages are self-contained.
+        run_inherit("cp", ["-RL", app_path.clone(), staged_dir.clone()], root)?
 
         let tar_name = "Bloodhound-$version-$ptag.tar.gz"
         let tar_path = path_join(out_dir, tar_name.clone())
@@ -574,12 +592,15 @@ priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys
         }
     } else {
         let staged_dir = path_join(staging_dir, "Bloodhound")
-        let cp_ps = "Copy-Item -LiteralPath '$app_path' -Destination '$staged_dir' -Recurse -Force"
+        let esc_app = cli.config.ps_escape_single(app_path.clone())
+        let esc_staged = cli.config.ps_escape_single(staged_dir.clone())
+        let cp_ps = "Copy-Item -LiteralPath '$esc_app' -Destination '$esc_staged' -Recurse -Force"
         run_inherit("powershell", ["-NoProfile", "-Command", cp_ps], root)?
 
         let zip_name = "Bloodhound-$version-$ptag.zip"
         let zip_path = path_join(out_dir, zip_name.clone())
-        let zip_ps = "Compress-Archive -Path '$staged_dir' -DestinationPath '$zip_path' -Force"
+        let esc_zip = cli.config.ps_escape_single(zip_path.clone())
+        let zip_ps = "Compress-Archive -LiteralPath '$esc_staged' -DestinationPath '$esc_zip' -Force"
         run_inherit("powershell", ["-NoProfile", "-Command", zip_ps], root)?
         let zip_sha = sha256_file(root, zip_path, platform.os)?
         sums_content = "$zip_sha  $zip_name\n"
@@ -587,13 +608,13 @@ priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys
         let exe_name = "Bloodhound-$version-$ptag-setup.exe"
         let exe_path = path_join(out_dir, exe_name.clone())
         let nsi_path = path_join(root, "scripts/bloodhound-installer.nsi")
-        let nsis_res = run_capture_status("makensis", ["/DAPP_VERSION=$version", "/DSOURCE_DIR=$staged_dir", "/DOUT_FILE=$exe_path", nsi_path], root)?
-        if is_exit_zero(nsis_res.status) {
-            let has_exe = std.sys.Fs.exists(exe_path) catch { _ => false }
-            if has_exe {
-                let exe_sha = sha256_file(root, exe_path, platform.os)?
-                sums_content = "${sums_content}$exe_sha  $exe_name\n"
-            }
+        let where_nsis = run_capture_status("where", ["makensis"], root)?
+        if is_exit_zero(where_nsis.status) {
+            run_inherit("makensis", ["/DAPP_VERSION=$version", "/DSOURCE_DIR=$staged_dir", "/DOUT_FILE=$exe_path", nsi_path], root)?
+            let exe_sha = sha256_file(root, exe_path, platform.os)?
+            sums_content = "${sums_content}$exe_sha  $exe_name\n"
+        } else {
+            std.sys.Stdio.eprintln("warning: makensis not found on PATH; skipping Windows NSIS installer")
         }
     }
 

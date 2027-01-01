@@ -601,7 +601,7 @@ test("Linux AppImage update skips extraction and spawns appimage swap; Windows z
     resolveCurrentAppBundle: () => ({ appPath: "C:\\Users\\u\\AppData\\Local\\Programs\\Bloodhound", writable: true }),
     getCacheDir: () => "C:\\Users\\u\\AppData\\Local\\Bloodhound\\updates",
     makeDir: async () => {},
-    pathExists: async (p) => p.endsWith("Bloodhound"),
+    pathExists: async (p) => p.endsWith("Bloodhound\\bloodhound.exe"),
     downloadAndHashFile: async () => sha,
     extractArchive: async () => {
       winExtractCalls += 1;
@@ -617,6 +617,67 @@ test("Linux AppImage update skips extraction and spawns appimage swap; Windows z
   assert.equal(winExtractCalls, 1);
   await winUpdater.applyUpdateAndRestart();
   assert.equal(winSpawned[0].platform.os, "windows");
+});
+
+test("Linux /usr/lib/bloodhound (.deb) and Windows Program Files report read_only and do not download", async () => {
+  let dlCalls = 0;
+  for (const scenario of [
+    {
+      platform: { os: "linux", arch: "x86_64", format: "tar.gz", appImagePath: "" },
+      appPath: "/usr/lib/bloodhound",
+      assetName: "Bloodhound-0.2.0-linux-x86_64.tar.gz",
+    },
+    {
+      platform: { os: "windows", arch: "x86_64", format: "zip", appImagePath: "" },
+      appPath: "C:\\Program Files\\Bloodhound",
+      assetName: "Bloodhound-0.2.0-windows-x86_64.zip",
+    },
+  ]) {
+    const rel = {
+      tag_name: "v0.2.0",
+      html_url: "https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.2.0",
+      assets: [
+        { name: scenario.assetName, browser_download_url: `https://example.com/${scenario.assetName}` },
+        { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/SHA256SUMS.txt" },
+      ],
+    };
+    const u = createBloodhoundUpdater({
+      platform: scenario.platform,
+      prefs: createMemoryPrefs({ [UPDATER_PREFS.APP_VERSION]: "0.1.0", [UPDATER_PREFS.ENABLED]: true }),
+      fetchFn: async () => ({ status: 200, ok: true, headers: new Map(), json: async () => rel }),
+      resolveCurrentAppBundle: () => ({ appPath: scenario.appPath, writable: false, reason: "parent_not_writable" }),
+      downloadAndHashFile: async () => {
+        dlCalls += 1;
+        return "a".repeat(64);
+      },
+    });
+    await u.checkForUpdates({ force: true });
+    assert.equal(u.getState().status, "read_only");
+    await u.downloadUpdate();
+    assert.equal(dlCalls, 0);
+  }
+});
+
+test("createUpdatePillController shows OS-appropriate read_only copy on Linux and Windows", () => {
+  for (const [os, expected] of [
+    ["macos", "Move to Applications to update"],
+    ["linux", "Update available — open release"],
+    ["windows", "Download update to install"],
+  ]) {
+    const dom = createFakeDom();
+    let listener = null;
+    const fakeUpdater = {
+      state: { status: "read_only", releaseUrl: "https://github.com/Siebe-Uy/bloodhound/releases/tag/v0.2.0" },
+      getState() { return { ...this.state }; },
+      subscribe(fn) { listener = fn; return () => { listener = null; }; },
+    };
+    const ctrl = createUpdatePillController({ document: dom.document, updater: fakeUpdater, os });
+    ctrl.init();
+    const pill = dom.document.getElementById("bloodhound-update-pill");
+    const btn = pill.children.find((c) => c.className === "bloodhound-update-btn");
+    assert.equal(btn.textContent, expected);
+    ctrl.destroy();
+  }
 });
 
 function createFakeDom() {
