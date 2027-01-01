@@ -1,0 +1,12 @@
+# Bloodhound artifact development build configuration (macOS arm64)
+ac_add_options --enable-application=browser
+ac_add_options --enable-artifact-builds
+ac_add_options --target={{TARGET}}
+ac_add_options --disable-tests
+ac_add_options --with-branding=browser/branding/unofficial
+
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/{{OBJDIR}}
+mk_add_options AUTOCLOBBER=1
+
+export MOZ_TELEMETRY_REPORTING=
+export MOZ_DATA_REPORTING=

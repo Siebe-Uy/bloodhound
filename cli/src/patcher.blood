@@ -1,0 +1,483 @@
+namespace cli.patcher
+
+@derive(Copy, Eq, Show)
+pub enum PatchStatus {
+    Applied
+    Pending
+    Conflict
+}
+
+@derive(Eq, Show)
+pub struct PatchEntryStatus {
+    pub name: str
+    pub status: PatchStatus
+}
+
+@derive(Eq, Show)
+pub enum PatchError {
+    Io { path: str, message: str }
+    SeriesParse { line: u64, message: str }
+    GitFailed { args: str, stderr: str }
+    CheckFailed { patch: str, stderr: str }
+    ApplyFailed { patch: str, stderr: str }
+}
+
+pub fn format_patch_error(err: PatchError) -> str {
+    match err {
+        PatchError.Io { path, message } => "patch I/O error ($path): $message"
+        PatchError.SeriesParse { line, message } => "patches/series error at line $line: $message"
+        PatchError.GitFailed { args, stderr } => "git $args failed: $stderr"
+        PatchError.CheckFailed { patch, stderr } => "patch check failed for $patch: $stderr"
+        PatchError.ApplyFailed { patch, stderr } => "patch apply failed for $patch: $stderr"
+    }
+}
+
+priv fn validate_patch_entry(entry: str, line_no: u64) fails { PatchError } {
+    if entry.starts_with("/") || entry.contains("\\") {
+        fail PatchError.SeriesParse { line: line_no, message: "patch path must be relative with forward slashes" }
+    }
+    for i in 0..entry.len() {
+        if entry.byte(i) == 0 {
+            fail PatchError.SeriesParse { line: line_no, message: "patch path contains NUL byte" }
+        }
+    }
+    let parts = entry.split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." {
+            fail PatchError.SeriesParse { line: line_no, message: "unsafe patch path segment" }
+        }
+    }
+}
+
+pub fn parse_series(src: str) -> Vec<str> fails { PatchError } {
+    let entries: Vec<str> = []
+    let lines = src.lines()
+    for idx in 0..lines.len() {
+        let line_no = idx + 1
+        let trimmed = lines[idx].trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        validate_patch_entry(trimmed, line_no)?
+        entries.push(trimmed.clone())
+    }
+    entries
+}
+
+priv fn join_args(args: Vec<str>) -> str {
+    std.text.join(args, " ")
+}
+
+priv fn run_git_status(repo_dir: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { PatchError } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, repo_dir)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.Process.run_status(cmd) catch { e => fail PatchError.GitFailed { args: join_args(args), stderr: e.kind.message() } }
+}
+
+priv fn is_exit_zero(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0
+        std.sys.Exit.Signal { number: _ } => false
+        std.sys.Exit.Unknown => false
+    }
+}
+
+priv fn run_git(repo_dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { PatchError } {
+    let out = run_git_status(repo_dir, args)?
+    if !is_exit_zero(out.status) {
+        let detail = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() }
+        fail PatchError.GitFailed { args: join_args(args), stderr: detail.clone() }
+    }
+    out.stdout
+}
+
+pub fn has_tracked_changes(repo_dir: str) -> bool needs { std.sys.Process } fails { PatchError } {
+    let out = run_git(repo_dir, ["status", "--porcelain", "--untracked-files=no"])?
+    !out.trim().is_empty()
+}
+
+priv fn applied_patch_names(repo_dir: str, max_commits: u64) -> std.Set<str> needs { std.sys.Process } fails { PatchError } {
+    let names: std.Set<str> = std.Set.new<str>()
+    let limit = std.text.show(max_commits)
+    let out = run_git_status(repo_dir, ["log", "-n", limit, "--format=%B"])?
+    if !is_exit_zero(out.status) {
+        return names
+    }
+    let prefix = "Bloodhound-Patch: "
+    for line in out.stdout.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with(prefix) {
+            let name = trimmed[prefix.len()..trimmed.len()].trim()
+            if !name.is_empty() {
+                let _ = names.insert(name.clone())
+            }
+        }
+    }
+    names
+}
+
+priv fn read_series_file(patches_dir: str) -> Vec<str> needs { std.sys.Fs } fails { PatchError } {
+    let series_path = std.path.join_in(std.path.host_flavor(), patches_dir, "series")
+    let src = std.sys.Fs.read_text(series_path) catch { std.sys.IoError { kind, .. } => fail PatchError.Io { path: series_path, message: kind.message() }, std.Malformed { .. } => fail PatchError.Io { path: series_path, message: "invalid UTF-8" } }
+    parse_series(src)?
+}
+
+priv fn extract_subject(patch_name: str, patch_content: str) -> str {
+    let prefix = "Subject: "
+    for line in patch_content.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with(prefix) {
+            let subj = trimmed[prefix.len()..trimmed.len()].trim()
+            if subj.starts_with("[PATCH]") {
+                let rest = subj[7..subj.len()].trim()
+                if !rest.is_empty() {
+                    return rest.clone()
+                }
+            }
+            if subj.starts_with("[PATCH ") {
+                let close = subj.find("]") ?? 0
+                if close > 0 && close + 1 < subj.len() {
+                    let rest = subj[(close + 1)..subj.len()].trim()
+                    if !rest.is_empty() {
+                        return rest.clone()
+                    }
+                }
+            }
+            if !subj.is_empty() {
+                return subj.clone()
+            }
+        }
+        if trimmed.starts_with("diff --git ") {
+            break
+        }
+    }
+    "bloodhound: apply $patch_name"
+}
+
+priv fn build_commit_message(patch_name: str, patch_content: str) -> str {
+    let subject = extract_subject(patch_name, patch_content)
+    "$subject\n\nBloodhound-Patch: $patch_name"
+}
+
+priv fn rollback_to(repo_dir: str, start_head: str) needs { std.sys.Process } fails { PatchError } {
+    let _ = run_git(repo_dir, ["reset", "--hard", start_head.clone()])?
+}
+
+priv fn rollback_with_error(repo_dir: str, start_head: str, primary: PatchError) -> PatchError needs { std.sys.Process } {
+    let rb = try rollback_to(repo_dir, start_head)
+    match rb {
+        Result.Ok(_) => primary
+        Result.Err(rb_err) => PatchError.GitFailed {
+            args: "reset --hard"
+            stderr: "${format_patch_error(primary)}; rollback failed: ${format_patch_error(rb_err)}"
+        }
+    }
+}
+
+priv fn cleanup_staging_with_error(staging_dir: str, primary: PatchError) -> PatchError needs { std.sys.Fs } {
+    let rm = try std.sys.Fs.remove_tree(staging_dir)
+    match rm {
+        Result.Ok(_) => primary
+        Result.Err(rm_err) => PatchError.Io {
+            path: staging_dir.clone()
+            message: "${format_patch_error(primary)}; cleanup failed: ${rm_err.kind.message()}"
+        }
+    }
+}
+
+pub fn apply_series(repo_dir: str, patches_dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { PatchError } {
+    let entries = read_series_file(patches_dir)?
+    if entries.is_empty() {
+        return []
+    }
+
+    let flavor = std.path.host_flavor()
+    for name in entries {
+        let patch_path = std.path.join_in(flavor, patches_dir, name)
+        let exists = std.sys.Fs.exists(patch_path) catch { e => fail PatchError.Io { path: patch_path, message: e.kind.message() } }
+        if !exists {
+            fail PatchError.Io { path: patch_path, message: "patch file not found" }
+        }
+    }
+
+    if has_tracked_changes(repo_dir)? {
+        fail PatchError.GitFailed {
+            args: "status"
+            stderr: "working tree has uncommitted tracked changes; commit or stash before applying patches"
+        }
+    }
+
+    let start_head = run_git(repo_dir, ["rev-parse", "--verify", "HEAD"])?.trim().clone()
+    let applied_set = applied_patch_names(repo_dir, entries.len() + 200)?
+
+    let pending: Vec<str> = []
+    for name in entries {
+        if !applied_set.contains(name) {
+            pending.push(name.clone())
+        }
+    }
+    if pending.is_empty() {
+        return []
+    }
+
+    let applied_now: Vec<str> = []
+    for name in pending {
+        let patch_path = std.path.join_in(flavor, patches_dir, name)
+        let patch_content = std.sys.Fs.read_text(patch_path) catch {
+            std.sys.IoError { kind, .. } => {
+                let err = PatchError.Io { path: patch_path, message: kind.message() }
+                if !applied_now.is_empty() { fail rollback_with_error(repo_dir, start_head, err) }
+                fail err
+            }
+            std.Malformed { .. } => {
+                let err = PatchError.Io { path: patch_path, message: "invalid UTF-8" }
+                if !applied_now.is_empty() { fail rollback_with_error(repo_dir, start_head, err) }
+                fail err
+            }
+        }
+
+        let check_out = run_git_status(repo_dir, ["apply", "--check", patch_path.clone()]) catch { e => {
+            if !applied_now.is_empty() { fail rollback_with_error(repo_dir, start_head, e) }
+            fail e
+        } }
+        if !is_exit_zero(check_out.status) {
+            let err = PatchError.CheckFailed { patch: name.clone(), stderr: check_out.stderr.trim().clone() }
+            if !applied_now.is_empty() { fail rollback_with_error(repo_dir, start_head, err) }
+            fail err
+        }
+
+        let apply_out = run_git_status(repo_dir, ["apply", "--index", patch_path]) catch { e => fail rollback_with_error(repo_dir, start_head, e) }
+        if !is_exit_zero(apply_out.status) {
+            fail rollback_with_error(repo_dir, start_head, PatchError.ApplyFailed { patch: name.clone(), stderr: apply_out.stderr.trim().clone() })
+        }
+
+        let commit_msg = build_commit_message(name, patch_content)
+        let commit_out = run_git_status(
+            repo_dir,
+            ["-c", "user.name=Bloodhound", "-c", "user.email=bloodhound@local", "-c", "commit.gpgsign=false", "commit", "-m", commit_msg],
+        ) catch { e => fail rollback_with_error(repo_dir, start_head, e) }
+        if !is_exit_zero(commit_out.status) {
+            let detail = if commit_out.stderr.trim().is_empty() { commit_out.stdout.trim() } else { commit_out.stderr.trim() }
+            fail rollback_with_error(repo_dir, start_head, PatchError.GitFailed { args: "commit", stderr: detail.clone() })
+        }
+
+        applied_now.push(name.clone())
+    }
+
+    applied_now
+}
+
+pub fn status_series(repo_dir: str, patches_dir: str) -> Vec<PatchEntryStatus> needs { std.sys.Fs, std.sys.Process } fails { PatchError } {
+    let entries = read_series_file(patches_dir)?
+    let result: Vec<PatchEntryStatus> = []
+    if entries.is_empty() {
+        return result
+    }
+
+    let flavor = std.path.host_flavor()
+    let applied_set = applied_patch_names(repo_dir, entries.len() + 200)?
+    let checked_first_pending = false
+
+    for name in entries {
+        if applied_set.contains(name) {
+            result.push(PatchEntryStatus { name: name.clone(), status: PatchStatus.Applied })
+            continue
+        }
+        if !checked_first_pending {
+            checked_first_pending = true
+            let patch_path = std.path.join_in(flavor, patches_dir, name)
+            let check_out = run_git_status(repo_dir, ["apply", "--check", patch_path])?
+            let st = if is_exit_zero(check_out.status) { PatchStatus.Pending } else { PatchStatus.Conflict }
+            result.push(PatchEntryStatus { name: name.clone(), status: st })
+        } else {
+            result.push(PatchEntryStatus { name: name.clone(), status: PatchStatus.Pending })
+        }
+    }
+
+    result
+}
+
+pub fn export_series(repo_dir: str, patches_dir: str, base_commit: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { PatchError } {
+    if has_tracked_changes(repo_dir)? {
+        fail PatchError.GitFailed {
+            args: "status"
+            stderr: "working tree has uncommitted tracked changes; commit changes before exporting patches"
+        }
+    }
+
+    let _ = run_git(repo_dir, ["merge-base", "--is-ancestor", base_commit.clone(), "HEAD"])?
+    let range = "$base_commit..HEAD"
+    let count_str = run_git(repo_dir, ["rev-list", "--count", range.clone()])?.trim().clone()
+    let count = std.num.parse_u64(count_str) catch { _ => fail PatchError.GitFailed { args: "rev-list", stderr: "invalid commit count: $count_str" } }
+    if count == 0 {
+        return []
+    }
+
+    let flavor = std.path.host_flavor()
+    std.sys.Fs.make_dir_all(patches_dir) catch { e => fail PatchError.Io { path: patches_dir.clone(), message: e.kind.message() } }
+
+    let staging_dir = std.path.join_in(flavor, patches_dir, ".export-staging")
+    std.sys.Fs.remove_tree(staging_dir) catch { e => fail PatchError.Io { path: staging_dir, message: e.kind.message() } }
+    std.sys.Fs.make_dir_all(staging_dir) catch { e => fail PatchError.Io { path: staging_dir, message: e.kind.message() } }
+
+    let fp_out = run_git(repo_dir, ["format-patch", "--no-signature", "--no-stat", "-o", staging_dir.clone(), range]) catch { e => fail cleanup_staging_with_error(staging_dir, e) }
+
+    let new_names: Vec<str> = []
+    for line in fp_out.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let fname = std.path.file_name_in(flavor, trimmed) catch { _ => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: trimmed.clone(), message: "unexpected format-patch output path" }) }
+        new_names.push(fname)
+    }
+
+    let series_path = std.path.join_in(flavor, patches_dir, "series")
+    let series_exists = std.sys.Fs.exists(series_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path.clone(), message: e.kind.message() }) }
+    if series_exists {
+        let old_src = std.sys.Fs.read_text(series_path) catch {
+            std.sys.IoError { kind, .. } => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path.clone(), message: kind.message() })
+            std.Malformed { .. } => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path.clone(), message: "invalid UTF-8" })
+        }
+        let old_entries = parse_series(old_src) catch { e => fail cleanup_staging_with_error(staging_dir, e) }
+        for old_name in old_entries {
+            let old_path = std.path.join_in(flavor, patches_dir, old_name)
+            let exists = std.sys.Fs.exists(old_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: old_path.clone(), message: e.kind.message() }) }
+            if exists {
+                std.sys.Fs.remove(old_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: old_path, message: e.kind.message() }) }
+            }
+        }
+    }
+
+    let series_buf = ""
+    for name in new_names {
+        let src_path = std.path.join_in(flavor, staging_dir, name)
+        let dst_path = std.path.join_in(flavor, patches_dir, name)
+        let content = std.sys.Fs.read(src_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: src_path, message: e.kind.message() }) }
+        std.sys.Fs.write_atomic(dst_path, content.view_of()) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: dst_path, message: e.kind.message() }) }
+        series_buf.push("$name\n")
+    }
+
+    std.sys.write_text(series_path, series_buf) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path, message: e.kind.message() }) }
+    std.sys.Fs.remove_tree(staging_dir) catch { e => fail PatchError.Io { path: staging_dir, message: e.kind.message() } }
+    new_names
+}
+
+priv fn test_git(repo_dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, repo_dir)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run(cmd)?
+    out.stdout
+}
+
+priv fn verify_patch_apply_and_rollback(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, PatchError } {
+    let repo1 = "$root/repo1"
+    let patches1 = "$root/patches1"
+    std.sys.Fs.make_dir_all(repo1)?
+    std.sys.Fs.make_dir_all(patches1)?
+
+    let _ = test_git(repo1, ["init"])?
+    std.sys.write_text("$repo1/hello.txt", "line1\nline2\nline3\n")?
+    let _ = test_git(repo1, ["add", "hello.txt"])?
+    let _ = test_git(repo1, ["-c", "user.name=Test", "-c", "user.email=test@local", "-c", "commit.gpgsign=false", "commit", "-m", "initial"])?
+    let base_head = test_git(repo1, ["rev-parse", "HEAD"])?.trim().clone()
+
+    let p1 = "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+line2-a\n line3\n"
+    let p2 = "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-line2-a\n+line2-b\n line3\ndiff --git a/added.txt b/added.txt\nnew file mode 100644\nindex 0000000..3b18e51\n--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+hello world\n"
+    std.sys.write_text("$patches1/0001-first.patch", p1)?
+    std.sys.write_text("$patches1/0002-second.patch", p2)?
+    std.sys.write_text("$patches1/series", "# ordered fixtures\n0001-first.patch\n\n0002-second.patch\n")?
+
+    let applied = apply_series(repo1, patches1)?
+    assert(applied.len() == 2)
+    assert(std.sys.Fs.read_text("$repo1/hello.txt")? == "line1\nline2-b\nline3\n")
+    assert(std.sys.Fs.exists("$repo1/added.txt")?)
+    let clean1 = test_git(repo1, ["status", "--porcelain"])?
+    assert(clean1.trim().is_empty())
+
+    let statuses = status_series(repo1, patches1)?
+    assert(statuses.len() == 2)
+    assert(statuses[0].status == PatchStatus.Applied)
+    assert(statuses[1].status == PatchStatus.Applied)
+
+    // Idempotent second apply
+    let applied_again = apply_series(repo1, patches1)?
+    assert(applied_again.len() == 0)
+
+    // Export round-trip
+    let exported_dir = "$root/exported"
+    let exported = export_series(repo1, exported_dir, base_head)?
+    assert(exported.len() == 2)
+    assert(std.sys.Fs.exists("$exported_dir/series")?)
+
+    // Conflict rollback on clean repo2
+    let repo2 = "$root/repo2"
+    let patches2 = "$root/patches2"
+    std.sys.Fs.make_dir_all(repo2)?
+    std.sys.Fs.make_dir_all(patches2)?
+    let _ = test_git(repo2, ["init"])?
+    std.sys.write_text("$repo2/hello.txt", "line1\nline2\nline3\n")?
+    let _ = test_git(repo2, ["add", "hello.txt"])?
+    let _ = test_git(repo2, ["-c", "user.name=Test", "-c", "user.email=test@local", "-c", "commit.gpgsign=false", "commit", "-m", "initial"])?
+    let start_head = test_git(repo2, ["rev-parse", "HEAD"])?.trim().clone()
+
+    let p_ok = "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+line2-dirty\n line3\ndiff --git a/newfile.txt b/newfile.txt\nnew file mode 100644\nindex 0000000..3b18e51\n--- /dev/null\n+++ b/newfile.txt\n@@ -0,0 +1 @@\n+hello world\n"
+    let p_bad = "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-line2-DOES-NOT-EXIST\n+line2-bad\n line3\n"
+    std.sys.write_text("$patches2/0001-ok.patch", p_ok)?
+    std.sys.write_text("$patches2/0002-conflict.patch", p_bad)?
+    std.sys.write_text("$patches2/series", "0001-ok.patch\n0002-conflict.patch\n")?
+
+    let conflict_res: Result<Vec<str>, PatchError> = try apply_series(repo2, patches2)
+    assert(conflict_res.is_err())
+    assert(std.sys.Fs.read_text("$repo2/hello.txt")? == "line1\nline2\nline3\n")
+    assert(!std.sys.Fs.exists("$repo2/newfile.txt")?)
+    let clean2 = test_git(repo2, ["status", "--porcelain"])?
+    assert(clean2.trim().is_empty())
+    let end_head = test_git(repo2, ["rev-parse", "HEAD"])?.trim().clone()
+    assert(end_head == start_head)
+}
+
+test "patch apply and rollback on temp git repo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-patcher")?
+        let root = tmp.path()
+        let ok = try {
+            verify_patch_apply_and_rollback(root)?
+            true
+        } catch {
+            std.sys.IoError { path, kind, .. } => {
+                std.sys.Stdio.eprintln("IoError at $path: ${kind.message()}")
+                false
+            }
+            std.sys.Nonzero { .. } => {
+                std.sys.Stdio.eprintln("git command exited nonzero")
+                false
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("malformed UTF-8 in patch test")
+                false
+            }
+            PatchError.Io { .. } | PatchError.SeriesParse { .. } | PatchError.GitFailed { .. } | PatchError.CheckFailed { .. } | PatchError.ApplyFailed { .. } => {
+                std.sys.Stdio.eprintln("patcher error in test")
+                false
+            }
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert(ok)
+    }
+}
+
+test "parse_series rejects unsafe paths" {
+    let abs: Result<Vec<str>, PatchError> = try parse_series("/etc/passwd\n")
+    assert(abs.is_err())
+    let trav: Result<Vec<str>, PatchError> = try parse_series("../evil.patch\n")
+    assert(trav.is_err())
+    let back: Result<Vec<str>, PatchError> = try parse_series("sub\\evil.patch\n")
+    assert(back.is_err())
+}

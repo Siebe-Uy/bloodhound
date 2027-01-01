@@ -1,0 +1,319 @@
+namespace cli.builder
+
+pub const FIREFOX_REPO_URL: str = "https://github.com/mozilla-firefox/firefox.git"
+
+@derive(Eq, Show)
+pub enum BuilderError {
+    Config { message: str }
+    Patch { message: str }
+    Io { path: str, message: str }
+    Process { program: str, message: str }
+    MissingVendor { path: str }
+    MissingApp { dir: str }
+}
+
+pub fn format_builder_error(err: BuilderError) -> str {
+    match err {
+        BuilderError.Config { message } => message.clone()
+        BuilderError.Patch { message } => message.clone()
+        BuilderError.Io { path, message } => "I/O error ($path): $message"
+        BuilderError.Process { program, message } => "$program failed: $message"
+        BuilderError.MissingVendor { path } => "Firefox checkout not found at $path; run `bloodhound fetch` first"
+        BuilderError.MissingApp { dir } => "no .app bundle found under $dir"
+    }
+}
+
+priv fn is_exit_zero(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0
+        std.sys.Exit.Signal { number: _ } => false
+        std.sys.Exit.Unknown => false
+    }
+}
+
+priv fn exit_message(status: std.sys.Exit) -> str {
+    match status {
+        std.sys.Exit.Code { code } => "exit status $code"
+        std.sys.Exit.Signal { number } => "killed by signal $number"
+        std.sys.Exit.Unknown => "unknown exit status"
+    }
+}
+
+priv fn run_inherit(program: str, args: Vec<str>, cwd: str) needs { std.sys.Process } fails { BuilderError } {
+    let cmd = std.sys.command(program)
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run_status(cmd) catch { e => fail BuilderError.Process { program: program.clone(), message: e.kind.message() } }
+    if !is_exit_zero(out.status) {
+        fail BuilderError.Process { program: program.clone(), message: exit_message(out.status) }
+    }
+}
+
+priv fn run_capture_status(program: str, args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process } fails { BuilderError } {
+    let cmd = std.sys.command(program)
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.Process.run_status(cmd) catch { e => fail BuilderError.Process { program: program.clone(), message: e.kind.message() } }
+}
+
+priv fn run_capture(program: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { BuilderError } {
+    let out = run_capture_status(program, args, cwd)?
+    if !is_exit_zero(out.status) {
+        let detail = if out.stderr.trim().is_empty() { exit_message(out.status) } else { out.stderr.trim().clone() }
+        fail BuilderError.Process { program: program.clone(), message: detail }
+    }
+    out.stdout
+}
+
+priv fn path_join(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+priv fn vendor_dir(root: str) -> str {
+    path_join(root, "vendor/firefox")
+}
+
+priv fn patches_dir(root: str) -> str {
+    path_join(root, "patches")
+}
+
+priv fn resolve_root() -> str needs { std.sys.Fs } fails { BuilderError } {
+    std.sys.Fs.resolve(".") catch { e => fail BuilderError.Io { path: ".", message: e.kind.message() } }
+}
+
+priv fn ensure_vendor_exists(vendor: str) needs { std.sys.Fs } fails { BuilderError } {
+    let git_dir = path_join(vendor, ".git")
+    let exists = std.sys.Fs.exists(git_dir) catch { e => fail BuilderError.Io { path: git_dir, message: e.kind.message() } }
+    if !exists {
+        fail BuilderError.MissingVendor { path: vendor.clone() }
+    }
+}
+
+priv fn copy_file_atomic(src: str, dst: str) needs { std.sys.Fs } fails { BuilderError } {
+    let bytes = std.sys.Fs.read(src) catch { e => fail BuilderError.Io { path: src.clone(), message: e.kind.message() } }
+    std.sys.Fs.write_atomic(dst, bytes.view_of()) catch { e => fail BuilderError.Io { path: dst.clone(), message: e.kind.message() } }
+}
+
+pub fn find_app_bundle(dist_dir: str) -> str needs { std.sys.Fs } fails { BuilderError } {
+    let exists = std.sys.Fs.exists(dist_dir) catch { e => fail BuilderError.Io { path: dist_dir.clone(), message: e.kind.message() } }
+    if !exists {
+        fail BuilderError.MissingApp { dir: dist_dir.clone() }
+    }
+    let entries = std.sys.Fs.list(dist_dir) catch { e => fail BuilderError.Io { path: dist_dir.clone(), message: e.kind.message() } }
+    let fallback = ""
+    for entry in entries {
+        if entry.kind == std.sys.FileKind.Dir && entry.name.ends_with(".app") {
+            if entry.name == "Bloodhound.app" {
+                return path_join(dist_dir, entry.name)
+            }
+            if fallback.is_empty() {
+                fallback = path_join(dist_dir, entry.name)
+            }
+        }
+    }
+    if fallback.is_empty() {
+        fail BuilderError.MissingApp { dir: dist_dir.clone() }
+    }
+    fallback
+}
+
+pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
+    let macos_dir = path_join(app_path, "Contents/MacOS")
+    let dist_dir = path_join(app_path, "Contents/Resources/distribution")
+    let pref_dir = path_join(app_path, "Contents/Resources/defaults/pref")
+    std.sys.Fs.make_dir_all(macos_dir) catch { e => fail BuilderError.Io { path: macos_dir, message: e.kind.message() } }
+    std.sys.Fs.make_dir_all(dist_dir) catch { e => fail BuilderError.Io { path: dist_dir, message: e.kind.message() } }
+    std.sys.Fs.make_dir_all(pref_dir) catch { e => fail BuilderError.Io { path: pref_dir, message: e.kind.message() } }
+
+    let dylib_src = path_join(root, "build/libbloodhound.dylib")
+    let dylib_dst = path_join(macos_dir, "libbloodhound.dylib")
+    copy_file_atomic(dylib_src, dylib_dst)?
+    run_inherit("chmod", ["755", dylib_dst.clone()], root)?
+    run_inherit("codesign", ["--force", "-s", "-", dylib_dst], root)?
+
+    let policies_src = path_join(root, "config/policies.json")
+    let policies_text = std.sys.Fs.read_text(policies_src) catch {
+        std.sys.IoError { kind, .. } => fail BuilderError.Io { path: policies_src, message: kind.message() }
+        std.Malformed { .. } => fail BuilderError.Io { path: policies_src, message: "invalid UTF-8" }
+    }
+    let policies_ok = cli.config.verify_policies_json(policies_text) catch { e => fail BuilderError.Config { message: "invalid policies.json: ${e.format()}" } }
+    if !policies_ok {
+        fail BuilderError.Config { message: "config/policies.json failed hardening policy verification" }
+    }
+    let policies_dst = path_join(dist_dir, "policies.json")
+    std.sys.Fs.write_atomic(policies_dst, std.bytes.of_str(policies_text).view_of()) catch { e => fail BuilderError.Io { path: policies_dst, message: e.kind.message() } }
+
+    let prefs_src = path_join(root, "config/bloodhound-prefs.js")
+    let prefs_dst = path_join(pref_dir, "bloodhound-prefs.js")
+    copy_file_atomic(prefs_src, prefs_dst)?
+
+    if mode == cli.config.BuildMode.Release {
+        run_inherit("codesign", ["--force", "--deep", "-s", "-", app_path.clone()], root)?
+    }
+}
+
+pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let vendor = vendor_dir(root)
+    let git_dir = path_join(vendor, ".git")
+    let has_repo = std.sys.Fs.exists(git_dir) catch { e => fail BuilderError.Io { path: git_dir, message: e.kind.message() } }
+
+    if !has_repo {
+        let vendor_parent = path_join(root, "vendor")
+        std.sys.Fs.make_dir_all(vendor_parent) catch { e => fail BuilderError.Io { path: vendor_parent, message: e.kind.message() } }
+        std.sys.Stdio.eprintln("Cloning Firefox (${tc.firefox_branch}) into $vendor ...")
+        run_inherit(
+            "git",
+            ["clone", "--filter=blob:none", "--no-checkout", "--branch", tc.firefox_branch, FIREFOX_REPO_URL, vendor.clone()],
+            root,
+        )?
+    } else {
+        let dirty = cli.patcher.has_tracked_changes(vendor) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+        if dirty {
+            fail BuilderError.Patch { message: "vendor/firefox has uncommitted tracked changes; commit or stash before fetch" }
+        }
+    }
+
+    let head_out = run_capture_status("git", ["rev-parse", "HEAD"], vendor)?
+    if is_exit_zero(head_out.status) && head_out.stdout.trim() == tc.firefox_commit {
+        std.sys.Stdio.eprintln("vendor/firefox already at pinned commit ${tc.firefox_commit}.")
+        return
+    }
+
+    let cat_out = run_capture_status("git", ["cat-file", "-e", "${tc.firefox_commit}^{commit}"], vendor)?
+    if !is_exit_zero(cat_out.status) {
+        run_inherit("git", ["fetch", "origin", tc.firefox_commit.clone()], vendor)?
+    }
+    run_inherit("git", ["checkout", "--detach", tc.firefox_commit.clone()], vendor)?
+    std.sys.Stdio.eprintln("Checked out Firefox commit ${tc.firefox_commit}.")
+}
+
+pub fn cmd_patch_apply() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let vendor = vendor_dir(root)
+    ensure_vendor_exists(vendor)?
+    let applied = cli.patcher.apply_series(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    if applied.is_empty() {
+        std.sys.Stdio.eprintln("No pending patches to apply.")
+    } else {
+        for name in applied {
+            std.sys.Stdio.eprintln("applied: $name")
+        }
+    }
+}
+
+pub fn cmd_patch_export() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let vendor = vendor_dir(root)
+    ensure_vendor_exists(vendor)?
+    let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let exported = cli.patcher.export_series(vendor, patches_dir(root), tc.firefox_commit) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    if exported.is_empty() {
+        std.sys.Stdio.eprintln("No commits ahead of ${tc.firefox_commit} to export.")
+    } else {
+        for name in exported {
+            std.sys.Stdio.eprintln("exported: $name")
+        }
+    }
+}
+
+pub fn cmd_patch_status() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let vendor = vendor_dir(root)
+    ensure_vendor_exists(vendor)?
+    let statuses = cli.patcher.status_series(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    if statuses.is_empty() {
+        std.sys.Stdio.eprintln("Patch queue is empty.")
+    } else {
+        for entry in statuses {
+            let label = match entry.status {
+                cli.patcher.PatchStatus.Applied => "applied"
+                cli.patcher.PatchStatus.Pending => "pending"
+                cli.patcher.PatchStatus.Conflict => "conflict"
+            }
+            std.sys.Stdio.eprintln("[$label] ${entry.name}")
+        }
+    }
+    let dirty = cli.patcher.has_tracked_changes(vendor) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    if dirty {
+        std.sys.Stdio.eprintln("warning: vendor/firefox has uncommitted tracked changes")
+    }
+}
+
+pub fn cmd_build_core() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let build_dir = path_join(root, "build")
+    std.sys.Fs.make_dir_all(build_dir) catch { e => fail BuilderError.Io { path: build_dir, message: e.kind.message() } }
+    let header_path = path_join(build_dir, "bloodhound.h")
+    let dylib_path = path_join(build_dir, "libbloodhound.dylib")
+    run_inherit(
+        "blood",
+        ["build", "core", "--emit", "cdylib", "--emit-header", header_path, "-o", dylib_path],
+        root,
+    )?
+    std.sys.Stdio.eprintln("Built build/libbloodhound.dylib and build/bloodhound.h.")
+}
+
+pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    cmd_build_core()?
+
+    let vendor = vendor_dir(root)
+    ensure_vendor_exists(vendor)?
+
+    let applied = cli.patcher.apply_series(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    for name in applied {
+        std.sys.Stdio.eprintln("applied: $name")
+    }
+
+    let mozconfig = cli.config.load_and_render_mozconfig(root, mode, cli.config.DEFAULT_TARGET) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let mozconfig_path = path_join(vendor, "mozconfig")
+    std.sys.write_text(mozconfig_path, mozconfig) catch { e => fail BuilderError.Io { path: mozconfig_path, message: e.kind.message() } }
+
+    run_inherit("./mach", ["build"], vendor)?
+
+    let dist_dir = path_join(vendor, "${cli.config.objdir_name(mode)}/dist")
+    let app_path = find_app_bundle(dist_dir)?
+    install_bundle_assets(root, app_path, mode)?
+    std.sys.Stdio.eprintln("Installed Bloodhound assets into $app_path.")
+}
+
+pub fn cmd_run() needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
+    let root = resolve_root()?
+    let vendor = vendor_dir(root)
+    let artifact_dist = path_join(vendor, "objdir-artifact/dist")
+    let release_dist = path_join(vendor, "objdir-release/dist")
+
+    let app_path = find_app_bundle(artifact_dist) catch { _ => find_app_bundle(release_dist)? }
+    let profile_dir = path_join(root, "profiles/dev")
+    std.sys.Fs.make_dir_all(profile_dir) catch { e => fail BuilderError.Io { path: profile_dir, message: e.kind.message() } }
+
+    run_inherit("open", ["-n", "-a", app_path, "--args", "-no-remote", "-profile", profile_dir], root)?
+}
+
+pub fn cmd_clean() needs { std.sys.Fs, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let targets = [
+        path_join(root, "build"),
+        path_join(root, "vendor/firefox/objdir-artifact"),
+        path_join(root, "vendor/firefox/objdir-release"),
+    ]
+    for target in targets {
+        let existed = std.sys.Fs.exists(target) catch { e => fail BuilderError.Io { path: target.clone(), message: e.kind.message() } }
+        std.sys.Fs.remove_tree(target) catch { e => fail BuilderError.Io { path: target.clone(), message: e.kind.message() } }
+        if existed {
+            std.sys.Stdio.eprintln("removed: $target")
+        }
+    }
+}

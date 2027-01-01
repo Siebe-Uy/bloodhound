@@ -1,0 +1,223 @@
+namespace cli.config
+
+pub const DEFAULT_TARGET: str = "aarch64-apple-darwin"
+
+@derive(Copy, Eq, Show)
+pub enum BuildMode {
+    Artifact
+    Release
+}
+
+pub fn objdir_name(mode: BuildMode) -> str {
+    match mode {
+        BuildMode.Artifact => "objdir-artifact"
+        BuildMode.Release => "objdir-release"
+    }
+}
+
+pub fn mozconfig_template_name(mode: BuildMode) -> str {
+    match mode {
+        BuildMode.Artifact => "config/mozconfig.artifact.tmpl"
+        BuildMode.Release => "config/mozconfig.release.tmpl"
+    }
+}
+
+@derive(Eq, Show)
+pub enum ConfigError {
+    Malformed { line: u64, message: str }
+    MissingKey { key: str }
+    MissingPlaceholder { name: str }
+    Io { path: str, message: str }
+}
+
+pub fn format_config_error(err: ConfigError) -> str {
+    match err {
+        ConfigError.Malformed { line, message } => "config malformed at line $line: $message"
+        ConfigError.MissingKey { key } => "toolchain.toml missing required key: $key"
+        ConfigError.MissingPlaceholder { name } => "mozconfig template missing placeholder: $name"
+        ConfigError.Io { path, message } => "config I/O error ($path): $message"
+    }
+}
+
+@derive(Eq, Show)
+pub struct ToolchainConfig {
+    pub blood_version: str
+    pub blood_commit: str
+    pub firefox_branch: str
+    pub firefox_commit: str
+}
+
+priv fn strip_toml_quotes(raw: str, line_no: u64) -> str fails { ConfigError } {
+    let trimmed = raw.trim()
+    if trimmed.len() < 2 || !trimmed.starts_with("\"") || !trimmed.ends_with("\"") {
+        fail ConfigError.Malformed { line: line_no, message: "expected double-quoted string value" }
+    }
+    let inner = trimmed[1..(trimmed.len() - 1)].clone()
+    if inner.contains("\"") {
+        fail ConfigError.Malformed { line: line_no, message: "unexpected quote inside string value" }
+    }
+    inner
+}
+
+pub fn parse_toolchain_toml(src: str) -> ToolchainConfig fails { ConfigError } {
+    let blood_version = ""
+    let blood_commit = ""
+    let firefox_branch = ""
+    let firefox_commit = ""
+    let has_blood_version = false
+    let has_blood_commit = false
+    let has_firefox_branch = false
+    let has_firefox_commit = false
+
+    let lines = src.lines()
+    for idx in 0..lines.len() {
+        let line_no = idx + 1
+        let trimmed = lines[idx].trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        let eq_pos = trimmed.find("=") catch { _ => fail ConfigError.Malformed { line: line_no, message: "expected key = \"value\"" } }
+        let key = trimmed[0..eq_pos].trim()
+        let val_raw = trimmed[(eq_pos + 1)..trimmed.len()]
+        if key.is_empty() {
+            fail ConfigError.Malformed { line: line_no, message: "empty key" }
+        }
+        let val = strip_toml_quotes(val_raw, line_no)?
+        match key {
+            "blood_version" => {
+                blood_version = val
+                has_blood_version = true
+            }
+            "blood_commit" => {
+                blood_commit = val
+                has_blood_commit = true
+            }
+            "firefox_branch" => {
+                firefox_branch = val
+                has_firefox_branch = true
+            }
+            "firefox_commit" => {
+                firefox_commit = val
+                has_firefox_commit = true
+            }
+            _ => ()
+        }
+    }
+
+    if !has_blood_version { fail ConfigError.MissingKey { key: "blood_version" } }
+    if !has_blood_commit { fail ConfigError.MissingKey { key: "blood_commit" } }
+    if !has_firefox_branch { fail ConfigError.MissingKey { key: "firefox_branch" } }
+    if !has_firefox_commit { fail ConfigError.MissingKey { key: "firefox_commit" } }
+
+    ToolchainConfig {
+        blood_version: blood_version
+        blood_commit: blood_commit
+        firefox_branch: firefox_branch
+        firefox_commit: firefox_commit
+    }
+}
+
+pub fn load_toolchain(repo_root: str) -> ToolchainConfig needs { std.sys.Fs } fails { ConfigError } {
+    let path = std.path.join_in(std.path.host_flavor(), repo_root, "toolchain.toml")
+    let src = std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => fail ConfigError.Io { path: path, message: kind.message() }, std.Malformed { .. } => fail ConfigError.Io { path: path, message: "invalid UTF-8" } }
+    parse_toolchain_toml(src)?
+}
+
+pub fn render_mozconfig(tmpl: str, mode: BuildMode, target: str) -> str fails { ConfigError } {
+    if !tmpl.contains("{{OBJDIR}}") {
+        fail ConfigError.MissingPlaceholder { name: "{{OBJDIR}}" }
+    }
+    if !tmpl.contains("{{TARGET}}") {
+        fail ConfigError.MissingPlaceholder { name: "{{TARGET}}" }
+    }
+    if target.trim().is_empty() {
+        fail ConfigError.Malformed { line: 0, message: "target triple must not be empty" }
+    }
+    let rendered = tmpl.replace("{{OBJDIR}}", objdir_name(mode))
+    let rendered = rendered.replace("{{TARGET}}", target)
+    if rendered.contains("{{") {
+        fail ConfigError.Malformed { line: 0, message: "unresolved template placeholder remains" }
+    }
+    rendered
+}
+
+pub fn load_and_render_mozconfig(repo_root: str, mode: BuildMode, target: str) -> str needs { std.sys.Fs } fails { ConfigError } {
+    let rel = mozconfig_template_name(mode)
+    let path = std.path.join_in(std.path.host_flavor(), repo_root, rel)
+    let tmpl = std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => fail ConfigError.Io { path: path, message: kind.message() }, std.Malformed { .. } => fail ConfigError.Io { path: path, message: "invalid UTF-8" } }
+    render_mozconfig(tmpl, mode, target)?
+}
+
+pub fn verify_policies_json(src: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let policies = root.field("policies")?
+    let disable_telemetry = policies.field("DisableTelemetry")?.as_bool()?
+    let disable_studies = policies.field("DisableFirefoxStudies")?.as_bool()?
+    let ff_home = policies.field("FirefoxHome")?
+    let pocket = ff_home.field("Pocket")?.as_bool()?
+    let sponsored_top = ff_home.field("SponsoredTopSites")?.as_bool()?
+    let genai = policies.field("GenerativeAI")?
+    let genai_enabled = genai.field("Enabled")?.as_bool()?
+    let disable_fxa = policies.opt_bool("DisableFirefoxAccounts")? ?? false
+
+    disable_telemetry && disable_studies && !pocket && !sponsored_top && !genai_enabled && !disable_fxa
+}
+
+test "render artifact vs release mozconfig" {
+    provide { std.sys.Host } {
+        let artifact_tmpl = std.sys.Fs.read_text("config/mozconfig.artifact.tmpl") catch { _ => fail std.sys.io(std.sys.IoKind.NotFound, "config/mozconfig.artifact.tmpl") }
+        let release_tmpl = std.sys.Fs.read_text("config/mozconfig.release.tmpl") catch { _ => fail std.sys.io(std.sys.IoKind.NotFound, "config/mozconfig.release.tmpl") }
+
+        let artifact = render_mozconfig(artifact_tmpl, BuildMode.Artifact, "aarch64-apple-darwin")?
+        assert(artifact.contains("--enable-artifact-builds"))
+        assert(!artifact.contains("--enable-lto"))
+        assert(artifact.contains("objdir-artifact"))
+
+        let release = render_mozconfig(release_tmpl, BuildMode.Release, "aarch64-apple-darwin")?
+        assert(release.contains("--enable-optimize"))
+        assert(release.contains("--disable-debug"))
+        assert(release.contains("--disable-crashreporter"))
+        assert(release.contains("--disable-updater"))
+        assert(release.contains("--disable-eme"))
+        assert(release.contains("MOZ_TELEMETRY_REPORTING="))
+        assert(release.contains("--target=aarch64-apple-darwin"))
+        assert(release.contains("objdir-release"))
+    }
+}
+
+test "policies.json disables bloat while preserving Firefox Sync" {
+    provide { std.sys.Host } {
+        let src = std.sys.Fs.read_text("config/policies.json") catch { _ => fail std.sys.io(std.sys.IoKind.NotFound, "config/policies.json") }
+        let root = std.json.Cursor.new(std.bytes.of_str(src))
+        let policies = root.field("policies")?
+
+        assert(policies.field("DisableTelemetry")?.as_bool()? == true)
+        assert(policies.field("DisableFirefoxStudies")?.as_bool()? == true)
+
+        let ff_home = policies.field("FirefoxHome")?
+        assert(ff_home.field("Pocket")?.as_bool()? == false)
+        assert(ff_home.field("SponsoredTopSites")?.as_bool()? == false)
+
+        let genai = policies.field("GenerativeAI")?
+        assert(genai.field("Enabled")?.as_bool()? == false)
+
+        let disable_fxa = policies.opt_bool("DisableFirefoxAccounts")? ?? false
+        assert(disable_fxa == false)
+        assert(verify_policies_json(src)? == true)
+    }
+}
+
+test "parse toolchain.toml and reject missing keys or placeholders" {
+    let sample = "# comment\nblood_version = \"0.0.30\"\nblood_commit = \"abc\"\nfirefox_branch = \"release\"\nfirefox_commit = \"def\"\n"
+    let cfg = parse_toolchain_toml(sample)?
+    assert(cfg.blood_version == "0.0.30")
+    assert(cfg.blood_commit == "abc")
+    assert(cfg.firefox_branch == "release")
+    assert(cfg.firefox_commit == "def")
+
+    let missing: Result<ToolchainConfig, ConfigError> = try parse_toolchain_toml("blood_version = \"0.0.30\"\n")
+    assert(missing.is_err())
+
+    let bad_tmpl: Result<str, ConfigError> = try render_mozconfig("ac_add_options --enable-artifact-builds\n", BuildMode.Artifact, DEFAULT_TARGET)
+    assert(bad_tmpl.is_err())
+}

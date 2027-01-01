@@ -1,3 +1,132 @@
+namespace cli
+
+@derive(Copy, Eq, Show)
+pub enum CliCommand {
+    Fetch
+    PatchApply
+    PatchExport
+    PatchStatus
+    BuildCore
+    BuildDev
+    BuildRelease
+    Run
+    Clean
+    Help
+}
+
+@derive(Eq, Show)
+pub enum CliError {
+    UnknownCommand { text: str }
+    MissingSubcommand { group: str }
+    UnexpectedArgs { command: str }
+}
+
+priv fn format_cli_error(err: CliError) -> str {
+    match err {
+        CliError.UnknownCommand { text } => "unknown command: $text"
+        CliError.MissingSubcommand { group } => "missing subcommand for `$group`"
+        CliError.UnexpectedArgs { command } => "unexpected extra arguments for `$command`"
+    }
+}
+
+pub fn help_text() -> str {
+    "bloodhound — Bloodhound browser build and patch CLI\n\nUsage:\n  bloodhound <command>\n\nCommands:\n  fetch           Clone/update vendor/firefox at the commit pinned in toolchain.toml\n  patch apply     Validate and apply ordered patches from patches/series\n  patch export    Export commits ahead of the pinned Firefox commit to patches/\n  patch status    Show status of patches in patches/series\n  build core      Compile build/libbloodhound.dylib and build/bloodhound.h\n  build dev       Build core, apply patches, run artifact ./mach build, install assets\n  build release   Build core, apply patches, run stripped arm64 build, ad-hoc sign app\n  run             Launch the built .app with an isolated profile under profiles/dev\n  clean           Remove build/ and vendor/firefox/objdir-* artifacts\n  help, --help    Show this help message\n"
+}
+
+pub fn parse_args(args: Vec<str>) -> CliCommand fails { CliError } {
+    if args.is_empty() {
+        return CliCommand.Help
+    }
+    let first = args[0]
+    match first {
+        "help" | "--help" | "-h" => CliCommand.Help
+        "fetch" => {
+            if args.len() != 1 { fail CliError.UnexpectedArgs { command: "fetch" } }
+            CliCommand.Fetch
+        }
+        "patch" => {
+            if args.len() < 2 { fail CliError.MissingSubcommand { group: "patch" } }
+            if args.len() > 2 { fail CliError.UnexpectedArgs { command: "patch ${args[1]}" } }
+            match args[1] {
+                "apply" => CliCommand.PatchApply
+                "export" => CliCommand.PatchExport
+                "status" => CliCommand.PatchStatus
+                other => fail CliError.UnknownCommand { text: "patch $other" }
+            }
+        }
+        "build" => {
+            if args.len() < 2 { fail CliError.MissingSubcommand { group: "build" } }
+            if args.len() > 2 { fail CliError.UnexpectedArgs { command: "build ${args[1]}" } }
+            match args[1] {
+                "core" => CliCommand.BuildCore
+                "dev" => CliCommand.BuildDev
+                "release" => CliCommand.BuildRelease
+                other => fail CliError.UnknownCommand { text: "build $other" }
+            }
+        }
+        "run" => {
+            if args.len() != 1 { fail CliError.UnexpectedArgs { command: "run" } }
+            CliCommand.Run
+        }
+        "clean" => {
+            if args.len() != 1 { fail CliError.UnexpectedArgs { command: "clean" } }
+            CliCommand.Clean
+        }
+        other => fail CliError.UnknownCommand { text: other.clone() }
+    }
+}
+
+priv fn dispatch(cmd: CliCommand) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { cli.builder.BuilderError } {
+    match cmd {
+        CliCommand.Help => {
+            std.sys.Stdio.write_out(std.bytes.of_str(help_text()).view_of()) catch { e => fail cli.builder.BuilderError.Io { path: "<stdout>", message: e.kind.message() } }
+        }
+        CliCommand.Fetch => cli.builder.cmd_fetch()?
+        CliCommand.PatchApply => cli.builder.cmd_patch_apply()?
+        CliCommand.PatchExport => cli.builder.cmd_patch_export()?
+        CliCommand.PatchStatus => cli.builder.cmd_patch_status()?
+        CliCommand.BuildCore => cli.builder.cmd_build_core()?
+        CliCommand.BuildDev => cli.builder.cmd_build_app(cli.config.BuildMode.Artifact)?
+        CliCommand.BuildRelease => cli.builder.cmd_build_app(cli.config.BuildMode.Release)?
+        CliCommand.Run => cli.builder.cmd_run()?
+        CliCommand.Clean => cli.builder.cmd_clean()?
+    }
+}
+
 pub fn main() -> u8 {
-    0
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let cmd = parse_args(args) catch { e => {
+            std.sys.Stdio.eprintln("error: ${format_cli_error(e)}")
+            std.sys.Stdio.eprintln("Run `bloodhound --help` for usage.")
+            return 2
+        } }
+        dispatch(cmd) catch { e => {
+            std.sys.Stdio.eprintln("error: ${cli.builder.format_builder_error(e)}")
+            return 1
+        } }
+        0
+    }
+}
+
+test "parse CLI commands" {
+    assert(parse_args(["fetch"])? == CliCommand.Fetch)
+    assert(parse_args(["patch", "apply"])? == CliCommand.PatchApply)
+    assert(parse_args(["patch", "export"])? == CliCommand.PatchExport)
+    assert(parse_args(["patch", "status"])? == CliCommand.PatchStatus)
+    assert(parse_args(["build", "core"])? == CliCommand.BuildCore)
+    assert(parse_args(["build", "dev"])? == CliCommand.BuildDev)
+    assert(parse_args(["build", "release"])? == CliCommand.BuildRelease)
+    assert(parse_args(["run"])? == CliCommand.Run)
+    assert(parse_args(["clean"])? == CliCommand.Clean)
+    assert(parse_args(["--help"])? == CliCommand.Help)
+
+    let bad: Result<CliCommand, CliError> = try parse_args(["bogus"])
+    assert(bad.is_err())
+    let bad_patch: Result<CliCommand, CliError> = try parse_args(["patch", "nope"])
+    assert(bad_patch.is_err())
+    let bad_build: Result<CliCommand, CliError> = try parse_args(["build", "nope"])
+    assert(bad_build.is_err())
+    let extra: Result<CliCommand, CliError> = try parse_args(["clean", "extra"])
+    assert(extra.is_err())
 }
