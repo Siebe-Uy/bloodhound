@@ -9,3 +9,4 @@ profiles/
 .DS_Store
 .superpowers/
 docs/superpowers/
+.worktrees/
