@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bloodhound — A lean Firefox browser powered by Blood</title>
+  <meta name="description" content="A lean, non-Chromium desktop browser built on stripped Firefox 162.0.3 with a frameless vertical sidebar and a compiled, zero-GC native Blood core.">
+  <meta name="theme-color" content="#0D0E12">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Bloodhound">
+  <meta property="og:title" content="Bloodhound — A lean Firefox browser powered by Blood">
+  <meta property="og:description" content="Stripped Firefox 162.0.3 runtime + compiled zero-GC Blood core. Up to 60% less RAM than Zen, 100% native WebExtensions.">
+  <meta property="og:url" content="https://siebe-uy.github.io/bloodhound/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Inline SVG ink-displacement filters inspired by blood-lang.org -->
+  <svg width="0" height="0" class="bh-ink-defs" aria-hidden="true" focusable="false">
+    <filter id="bh-stamp-ink" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="noise"></feTurbulence>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="3.2" xChannelSelector="R" yChannelSelector="G"></feDisplacementMap>
+    </filter>
+    <filter id="bh-stamp-ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="2" seed="19" result="noise"></feTurbulence>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.8" xChannelSelector="R" yChannelSelector="G"></feDisplacementMap>
+    </filter>
+  </svg>
+  <div class="grain-overlay" aria-hidden="true"></div>
+
+  <div class="page-shell">
+    <!-- Top Utility Strip -->
+    <nav class="topbar" aria-label="Primary navigation">
+      <a href="#top" class="brand-lockup" aria-label="Bloodhound home">
+        <img src="./assets/bloodhound-logo.svg" alt="" width="28" height="28" class="brand-mark">
+        <span class="brand-name">Bloodhound</span>
+      </a>
+      <div class="topbar-links">
+        <a href="#bench" class="nav-link">Benchmarks</a>
+        <a href="#preview" class="nav-link">Preview</a>
+        <a href="#core" class="nav-link">Blood Core</a>
+        <a href="#download" class="nav-link">Download</a>
+        <span class="nav-rule" aria-hidden="true"></span>
+        <a href="https://github.com/Siebe-Uy/bloodhound" class="nav-link" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button type="button" class="icon-btn" data-theme-toggle aria-label="Switch to light theme" title="Toggle Obsidian / Alabaster theme">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="3.2"></circle>
+            <path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9"></path>
+          </svg>
+        </button>
+      </div>
+    </nav>
+
+    <main>
+      <!-- Hero -->
+      <header id="top" class="hero">
+        <div class="hero-kicker">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span data-release-version>v0.1.0 · Firefox 162.0.3 · Blood v0.0.30</span>
+        </div>
+
+        <h1 class="hero-title">
+          A lean Firefox browser,<br>
+          powered by <mark class="ink-stamp">Blood</mark>.
+        </h1>
+
+        <p class="hero-lead">
+          100% native Firefox WebExtensions and Containers inside a frameless vertical sidebar, backed by an in-process, zero-GC <code class="inline-code">libbloodhound.dylib</code> core that suspends idle tabs under memory pressure and searches tabs with zero heap allocations.
+        </p>
+
+        <div class="hero-actions">
+          <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="btn btn-primary" data-hero-download>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.5v7.5m0 0-3-3m3 3 3-3M2.5 12.5h11"></path>
+            </svg>
+            <span data-hero-download-label>Download Bloodhound</span>
+          </a>
+          <a href="#download" class="btn btn-secondary">All platforms</a>
+          <a href="https://github.com/Siebe-Uy/bloodhound" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">Source on GitHub ↗</a>
+        </div>
+
+        <dl class="proof-strip" aria-label="Headline measurements">
+          <div class="proof-item">
+            <dt>10-tab RAM vs. Zen</dt>
+            <dd><mark class="ink-stamp ink-stamp-alt">-60.1%</mark> <span class="proof-sub">2278 MB vs 5708 MB</span></dd>
+          </div>
+          <div class="proof-item">
+            <dt>Idle RAM vs. Firefox</dt>
+            <dd><span class="proof-num">-27.3%</span> <span class="proof-sub">1395 MB vs 1920 MB</span></dd>
+          </div>
+          <div class="proof-item">
+            <dt>Fuzzy search budget</dt>
+            <dd><span class="proof-num">0 allocs</span> <span class="proof-sub">@budget verified in Blood</span></dd>
+          </div>
+          <div class="proof-item">
+            <dt>Gecko C++ / Rust patches</dt>
+            <dd><span class="proof-num">0</span> <span class="proof-sub">4 JS/CSS/XUL patches only</span></dd>
+          </div>
+        </dl>
+      </header>
+
+      <!-- Band 01: Benchmarks -->
+      <section id="bench" class="band" aria-labelledby="bench-heading">
+        <div class="rail">
+          <p class="rail-kicker">01 / BENCHMARKS</p>
+          <h2 id="bench-heading" class="rail-title">Measured, not claimed.</h2>
+          <p class="rail-copy">
+            Isolated fresh profiles on Apple M5 (32 GB, macOS 27.4) against a deterministic local server. Lower is better on every row—including the rows where stock Firefox edges ahead.
+          </p>
+          <a href="https://github.com/Siebe-Uy/bloodhound/blob/main/docs/benchmarks.md" class="rail-link" target="_blank" rel="noopener noreferrer">Read full methodology ↗</a>
+        </div>
+
+        <div class="band-body">
+          <div class="bench-toolbar">
+            <div class="segmented" role="tablist" aria-label="Comparison browser">
+              <button type="button" role="tab" aria-selected="true" class="seg-btn is-active" data-rival-btn="zen">vs. Zen 1.28b</button>
+              <button type="button" role="tab" aria-selected="false" class="seg-btn" data-rival-btn="firefox">vs. Firefox 156.0</button>
+            </div>
+            <span class="bench-meta">Apple M5 · 32 GB · median of 3 runs</span>
+          </div>
+
+          <div class="bench-table" role="region" aria-label="Benchmark results">
+            <div class="bench-head">
+              <span>Metric</span>
+              <span>Delta</span>
+              <span class="col-num">Bloodhound</span>
+              <span class="col-num" data-rival-col-label>Zen 1.28b</span>
+            </div>
+            <div class="bench-rows" data-bench-body>
+              <!-- Populated by app.js with deterministic fallback rows -->
+              <div class="bench-row">
+                <span class="bench-label">Multi-Tab RAM (10 Tabs)</span>
+                <span class="bench-delta is-win">-60.1%</span>
+                <span class="col-num bench-bh">2278.0 MB</span>
+                <span class="col-num bench-rival">5707.6 MB</span>
+              </div>
+              <div class="bench-row">
+                <span class="bench-label">Idle RAM (1 Tab, All Procs)</span>
+                <span class="bench-delta is-win">-54.1%</span>
+                <span class="col-num bench-bh">1395.2 MB</span>
+                <span class="col-num bench-rival">3036.6 MB</span>
+              </div>
+            </div>
+          </div>
+
+          <p class="bench-footnote">
+            * App bundle size compares local <code class="inline-code">arm64</code> Bloodhound builds (298.4 MB) against official universal Firefox (506.9 MB) and Zen (603.2 MB) bundles. Reproduce locally with <code class="inline-code">node scripts/benchmark.mjs --runs 3 --tabs 10 --settle 5</code>.
+          </p>
+        </div>
+      </section>
+
+      <!-- Band 02: Interactive Chrome Preview -->
+      <section id="preview" class="band" aria-labelledby="preview-heading">
+        <div class="rail">
+          <p class="rail-kicker">02 / INTERFACE</p>
+          <h2 id="preview-heading" class="rail-title">Chrome that disappears.</h2>
+          <p class="rail-copy">
+            Stock top toolbars are gone. Navigation, URL bar, Essentials, container workspaces, and vertical tabs live inside one <code class="inline-code">240px</code> hairline sidebar. Click tabs, wake suspended ones, open <kbd>Cmd+K</kbd>, or drag the split divider.
+          </p>
+          <div class="rail-controls">
+            <button type="button" class="mini-btn" data-cmdk-open>Open <kbd>Cmd+K</kbd></button>
+            <button type="button" class="mini-btn" data-split-toggle aria-pressed="true">Split View: On</button>
+          </div>
+        </div>
+
+        <div class="band-body">
+          <div class="browser-frame" data-preview-root>
+            <!-- Vertical Sidebar (240px) -->
+            <aside class="bh-sidebar" aria-label="Interactive Bloodhound sidebar preview">
+              <div class="bh-win-top">
+                <div class="traffic-lights" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+                <div class="bh-nav-btns">
+                  <span class="bh-nav-glyph" aria-hidden="true">←</span>
+                  <span class="bh-nav-glyph" aria-hidden="true">→</span>
+                  <span class="bh-nav-glyph" aria-hidden="true">↻</span>
+                </div>
+              </div>
+
+              <button type="button" class="bh-urlbar" data-cmdk-open title="Open Blood fuzzy switcher">
+                <span class="bh-url-text" data-preview-url>blood-lang.org/docs/effects</span>
+                <kbd>⌘K</kbd>
+              </button>
+
+              <div class="bh-essentials" aria-label="Global Essentials">
+                <button type="button" class="bh-ess-tile is-active" data-ess-title="Bloodhound GitHub" data-ess-url="github.com/Siebe-Uy/bloodhound" title="GitHub">GH</button>
+                <button type="button" class="bh-ess-tile" data-ess-title="Blood Language" data-ess-url="blood-lang.org" title="Blood">BL</button>
+                <button type="button" class="bh-ess-tile" data-ess-title="MDN Web Docs" data-ess-url="developer.mozilla.org" title="MDN">MD</button>
+                <button type="button" class="bh-ess-tile" data-ess-title="Linear Issues" data-ess-url="linear.app/bloodhound" title="Linear">LN</button>
+              </div>
+
+              <div class="bh-section-label">
+                <span data-preview-ws-label>Work · Container #2</span>
+                <span class="bh-rss-pill" data-preview-rss>1.38 GB RSS</span>
+              </div>
+
+              <ul class="bh-tablist" data-preview-tabs role="list">
+                <!-- Populated by app.js -->
+              </ul>
+
+              <div class="bh-workspaces" role="tablist" aria-label="Container Workspaces">
+                <button type="button" role="tab" class="bh-ws-btn" data-ws-btn="personal" aria-selected="false">
+                  <span class="ws-dot ws-blue" aria-hidden="true"></span>Personal
+                </button>
+                <button type="button" role="tab" class="bh-ws-btn is-active" data-ws-btn="work" aria-selected="true">
+                  <span class="ws-dot ws-crimson" aria-hidden="true"></span>Work
+                </button>
+                <button type="button" role="tab" class="bh-ws-btn" data-ws-btn="research" aria-selected="false">
+                  <span class="ws-dot ws-green" aria-hidden="true"></span>Research
+                </button>
+              </div>
+            </aside>
+
+            <!-- Flat Viewport / Split View -->
+            <div class="bh-viewport is-split" data-preview-viewport>
+              <div class="bh-pane bh-pane-primary" data-pane-left>
+                <div class="pane-head">
+                  <span class="pane-badge">Active Pane</span>
+                  <span class="pane-host" data-pane-left-host>blood-lang.org</span>
+                </div>
+                <div class="pane-body">
+                  <h3 class="pane-title" data-pane-left-title>Typed Effects &amp; Handlers</h3>
+                  <p class="pane-desc" data-pane-left-desc>Native Gecko &lt;browser&gt; pane with full WebExtensions, DevTools, and isolated container cookies.</p>
+                  <div class="pane-metrics">
+                    <span>Container: <strong data-pane-container>Work</strong></span>
+                    <span>State: <strong data-pane-state>Active</strong></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bh-divider" data-split-divider role="separator" aria-orientation="vertical" aria-label="Resize split view panes" tabindex="0"></div>
+
+              <div class="bh-pane bh-pane-secondary" data-pane-right>
+                <div class="pane-head">
+                  <span class="pane-badge">Split Pane 2</span>
+                  <span class="pane-host">github.com/Siebe-Uy/bloodhound</span>
+                </div>
+                <div class="pane-body">
+                  <h3 class="pane-title">core/src/suspender.blood</h3>
+                  <p class="pane-desc">Flat horizontal split view up to 4 panes, separated by a 1px hairline that widens to 2px crimson on hover.</p>
+                  <div class="pane-metrics">
+                    <span>Split: <strong data-split-pct>52% / 48%</strong></span>
+                    <span>Drag hairline ↔</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cmd+K Fuzzy Switcher Popover (Level 3) -->
+            <div class="cmdk-backdrop" data-cmdk-modal hidden>
+              <div class="cmdk-dialog" role="dialog" aria-modal="true" aria-label="Bloodhound fuzzy switcher">
+                <div class="cmdk-input-row">
+                  <span class="cmdk-prompt" aria-hidden="true">›</span>
+                  <input type="text" class="cmdk-input" data-cmdk-input placeholder="Jump to tab or workspace… (fuzzy_score)" autocomplete="off" spellcheck="false">
+                  <button type="button" class="cmdk-esc" data-cmdk-close>ESC</button>
+                </div>
+                <ul class="cmdk-results" data-cmdk-results role="listbox"></ul>
+                <div class="cmdk-footer">
+                  <span>Powered by <code class="inline-code">core.search.fuzzy_score</code></span>
+                  <span>0 heap allocs</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Band 03: Blood Native Core -->
+      <section id="core" class="band" aria-labelledby="core-heading">
+        <div class="rail">
+          <p class="rail-kicker">03 / BLOOD CORE</p>
+          <h2 id="core-heading" class="rail-title">Zero-GC native core.</h2>
+          <p class="rail-copy">
+            State, binary persistence, memory-pressure tab suspension, and fuzzy search compile into <code class="inline-code">libbloodhound.dylib</code> and load in-process via <code class="inline-code">ctypes.sys.mjs</code>—15 C ABI symbols, zero garbage collection pauses, zero C++ patches to Gecko.
+          </p>
+          <a href="https://github.com/Siebe-Uy/bloodhound/blob/main/docs/architecture.md" class="rail-link" target="_blank" rel="noopener noreferrer">Architecture &amp; C ABI v1 ↗</a>
+        </div>
+
+        <div class="band-body">
+          <div class="code-tabs" role="tablist" aria-label="Blood core modules">
+            <button type="button" role="tab" class="code-tab is-active" data-code-tab="suspender" aria-selected="true">suspender.blood</button>
+            <button type="button" role="tab" class="code-tab" data-code-tab="search" aria-selected="false">search.blood</button>
+            <button type="button" role="tab" class="code-tab" data-code-tab="codec" aria-selected="false">codec.blood</button>
+            <button type="button" role="tab" class="code-tab" data-code-tab="arch" aria-selected="false">architecture</button>
+          </div>
+
+          <div class="code-stage">
+            <pre class="code-panel is-active" data-code-panel="suspender"><code><span class="c-kw">namespace</span> core.suspender
+
+<span class="c-kw">pub extern service</span> NativeMemProbe {
+    <span class="c-kw">fn</span> pressure_level() -&gt; u32 = <span class="c-str">"bh_macos_mem_pressure_level"</span>
+    <span class="c-kw">fn</span> rss_bytes()      -&gt; u64 = <span class="c-str">"bh_macos_process_rss_bytes"</span>
+}
+
+<span class="c-kw">pub fn</span> select_discard_candidates(
+    state: core.state.CoreState,
+    cfg:   SuspenderConfig,
+    now_ms: u64,
+) -&gt; Vec&lt;str&gt; <mark class="ink-stamp">needs { MemProbe }</mark> {          <span class="c-note">// typed effect: real sysctl in prod, mock in tests</span>
+    <span class="c-kw">let</span> pressure = MemProbe.pressure_level()
+    <span class="c-kw">let</span> rss      = MemProbe.rss_bytes()
+    <span class="c-kw">let</span> cutoff   = effective_idle_cutoff(cfg, pressure, rss)
+    <span class="c-note">// strictly protects active, audible, pinned, essential, exempt, and visible split-view tabs</span>
+}</code></pre>
+
+            <pre class="code-panel" data-code-panel="search" hidden><code><span class="c-kw">namespace</span> core.search
+
+<span class="c-kw">priv const</span> START_BONUS: i64       = 20
+<span class="c-kw">priv const</span> BOUNDARY_BONUS: i64    = 12
+<span class="c-kw">priv const</span> CONSECUTIVE_BONUS: i64 = 8
+<span class="c-kw">priv const</span> GAP_PENALTY: i64       = 1
+
+<mark class="ink-stamp">@budget(max_heap_allocs: 0)</mark>            <span class="c-note">// compile-time zero-allocation guarantee</span>
+<span class="c-kw">pub fn</span> fuzzy_score(query: str, target: str) -&gt; Option&lt;i32&gt; {
+    <span class="c-kw">if</span> query.len() == 0 { <span class="c-kw">return</span> .Some(0) }
+    <span class="c-note">// streaming UTF-8 decode over target; scores start, word-boundary, and contiguous hits</span>
+}</code></pre>
+
+            <pre class="code-panel" data-code-panel="codec" hidden><code><span class="c-kw">namespace</span> core.codec
+
+<span class="c-kw">pub const</span> MAGIC: [u8; 4]       = [0x42, 0x48, 0x4E, 0x44]  <span class="c-note">// "BHND" v1 binary snapshot</span>
+<span class="c-kw">pub const</span> SCHEMA_VERSION: u16  = 1
+<span class="c-kw">priv const</span> CRC32_POLY: u32     = <mark class="ink-stamp">0xEDB88320</mark>
+
+<span class="c-kw">pub enum</span> CodecError {
+    BadMagic
+    UnsupportedVersion(u16)
+    ChecksumMismatch                    <span class="c-note">// atomic write + CRC32 verification on every load</span>
+    Truncated
+}</code></pre>
+
+            <pre class="code-panel" data-code-panel="arch" hidden><code>bloodhound CLI (compiled Blood — replaces Node/Surfer)
+  ├── fetches pinned Firefox 162.0.3 tarball (SHA-256 verified)
+  ├── applies 4 minimal JS/CSS/XUL patches (0 C++/Rust patches)
+  ├── builds libbloodhound.dylib (`blood build core --emit cdylib`)
+  └── drives ./mach build (~9s artifact rebuilds) + bundles policies &amp; prefs
+         │
+         ▼
+Bloodhound.app (Stripped Firefox 162.0.3 Runtime)
+  ├── Thin Privileged Chrome UI (chrome/*.sys.mjs, bloodhound-sidebar.{js,css})
+  │     └── loads <mark class="ink-stamp">libbloodhound.dylib</mark> in-process via ctypes.sys.mjs (ABI v1)
+  └── Native Gecko Engine (WebExtensions, Containers, SessionStore, Sync, TLS)</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Band 04: Stripped vs. Kept -->
+      <section id="hardening" class="band" aria-labelledby="hardening-heading">
+        <div class="rail">
+          <p class="rail-kicker">04 / ZERO BLOAT</p>
+          <h2 id="hardening-heading" class="rail-title">Firefox without the noise.</h2>
+          <p class="rail-copy">
+            Stripped at build and policy time via <code class="inline-code">mozconfig</code>, <code class="inline-code">policies.json</code>, and default preferences—while keeping everything that makes Gecko worth running.
+          </p>
+          <a href="https://github.com/Siebe-Uy/bloodhound/blob/main/docs/configuration.md" class="rail-link" target="_blank" rel="noopener noreferrer">Configuration &amp; hardening ↗</a>
+        </div>
+
+        <div class="band-body">
+          <div class="ledger-grid">
+            <div class="ledger-col">
+              <h3 class="ledger-head"><span class="ledger-tag tag-stripped">Stripped</span> Removed by default</h3>
+              <ul class="ledger-list">
+                <li>Mozilla Telemetry &amp; health reporting</li>
+                <li>Crash Reporter &amp; background ping daemons</li>
+                <li>Pocket, Sponsored Tiles &amp; Sponsored Stories</li>
+                <li>Firefox Studies &amp; Normandy experiments</li>
+                <li>Generative AI sidebar &amp; chatbot widgets</li>
+                <li>Mozilla background auto-updater</li>
+                <li>EME / Widevine DRM modules</li>
+              </ul>
+            </div>
+
+            <div class="ledger-col">
+              <h3 class="ledger-head"><span class="ledger-tag tag-kept">Kept</span> 100% Native Gecko</h3>
+              <ul class="ledger-list">
+                <li>Full Firefox WebExtensions API (uBlock Origin, etc.)</li>
+                <li>Firefox Containers (<code class="inline-code">ContextualIdentityService</code>)</li>
+                <li>Stock Mozilla Firefox Sync (opt-in when you sign in)</li>
+                <li>Native Firefox DevTools &amp; Gecko Inspector</li>
+                <li>SessionStore, native TLS &amp; hardware media decode</li>
+                <li>In-app manual update checks via <kbd>Cmd+K</kbd></li>
+                <li>Zero Chromium / Blink / V8 dependencies</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Band 05: Download & Build -->
+      <section id="download" class="band" aria-labelledby="download-heading">
+        <div class="rail">
+          <p class="rail-kicker">05 / DOWNLOAD</p>
+          <h2 id="download-heading" class="rail-title">Install or build.</h2>
+          <p class="rail-copy">
+            Prebuilt release binaries for macOS, Linux, and Windows, verified against unified <code class="inline-code">SHA256SUMS.txt</code>.
+          </p>
+          <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="rail-link" data-checksums-link target="_blank" rel="noopener noreferrer">SHA256SUMS &amp; Release Notes ↗</a>
+
+          <div class="shortcuts-box" aria-label="Keyboard shortcuts">
+            <p class="shortcuts-title">Shortcuts</p>
+            <div class="shortcut-row"><kbd>Cmd+T</kbd><span>Floating search / new tab</span></div>
+            <div class="shortcut-row"><kbd>Cmd+K</kbd><span>Blood fuzzy switcher</span></div>
+            <div class="shortcut-row"><kbd>Cmd+Alt+S</kbd><span>Auto-hide sidebar</span></div>
+          </div>
+        </div>
+
+        <div class="band-body">
+          <div class="platform-grid">
+            <article class="platform-card" data-platform-card="macos">
+              <div class="platform-head">
+                <h3>macOS</h3>
+                <span class="arch-badge">Apple Silicon · arm64</span>
+              </div>
+              <p class="platform-desc">Drag-to-Applications disk image or portable tarball for in-app self-updates.</p>
+              <div class="platform-links">
+                <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="dl-link dl-primary" data-asset-key="macos-dmg">
+                  <span>Download .dmg</span>
+                  <span class="dl-meta" data-asset-meta="macos-dmg">arm64</span>
+                </a>
+                <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="dl-link" data-asset-key="macos-tar">
+                  <span>Portable .tar.gz</span>
+                  <span class="dl-meta" data-asset-meta="macos-tar">arm64</span>
+                </a>
+              </div>
+            </article>
+
+            <article class="platform-card" data-platform-card="linux">
+              <div class="platform-head">
+                <h3>Linux</h3>
+                <span class="arch-badge">x86_64 · arm64</span>
+              </div>
+              <p class="platform-desc">Self-updating AppImage, Debian/Ubuntu package, or portable archive.</p>
+              <div class="platform-links">
+                <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="dl-link dl-primary" data-asset-key="linux-appimage-x64">
+                  <span>Download .AppImage</span>
+                  <span class="dl-meta" data-asset-meta="linux-appimage-x64">x86_64</span>
+                </a>
+                <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="dl-link" data-asset-key="linux-deb-x64">
+                  <span>Debian .deb</span>
+                  <span class="dl-meta" data-asset-meta="linux-deb-x64">x86_64</span>
+                </a>
+                <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="dl-link" data-asset-key="linux-tar-x64">
+                  <span>Portable .tar.gz</span>
+                  <span class="dl-meta" data-asset-meta="linux-tar-x64">x86_64</span>
+                </a>
+              </div>
+            </article>
+
+            <article class="platform-card" data-platform-card="windows">
+              <div class="platform-head">
+                <h3>Windows</h3>
+                <span class="arch-badge">x86_64 · arm64</span>
+              </div>
+              <p class="platform-desc">Per-user NSIS installer or portable zip with atomic self-updates.</p>
+              <div class="platform-links">
+                <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="dl-link dl-primary" data-asset-key="windows-exe-x64">
+                  <span>Download -setup.exe</span>
+                  <span class="dl-meta" data-asset-meta="windows-exe-x64">x86_64</span>
+                </a>
+                <a href="https://github.com/Siebe-Uy/bloodhound/releases/latest" class="dl-link" data-asset-key="windows-zip-x64">
+                  <span>Portable .zip</span>
+                  <span class="dl-meta" data-asset-meta="windows-zip-x64">x86_64</span>
+                </a>
+              </div>
+            </article>
+          </div>
+
+          <div class="build-box">
+            <div class="build-head">
+              <span class="build-label">Build from source (macOS arm64 · ~9s artifact rebuilds)</span>
+              <button type="button" class="copy-btn" data-copy-btn data-copy-target="#build-cmd">Copy</button>
+            </div>
+            <pre id="build-cmd" class="build-code"><code>curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood build cli -o build/bloodhound
+./build/bloodhound fetch &amp;&amp; ./build/bloodhound build dev &amp;&amp; ./build/bloodhound run</code></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-brand">
+        <img src="./assets/bloodhound-logo-mono.svg" alt="" width="18" height="18" class="footer-mark">
+        <span>Bloodhound Browser</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Siebe-Uy/bloodhound" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Siebe-Uy/bloodhound/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Siebe-Uy/bloodhound/blob/main/docs/architecture.md" target="_blank" rel="noopener noreferrer">Architecture</a>
+        <a href="https://github.com/Siebe-Uy/bloodhound/blob/main/docs/building.md" target="_blank" rel="noopener noreferrer">Building</a>
+        <a href="https://github.com/Siebe-Uy/bloodhound/blob/main/DESIGN.md" target="_blank" rel="noopener noreferrer">Design System</a>
+        <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Blood Language</a>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
