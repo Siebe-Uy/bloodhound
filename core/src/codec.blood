@@ -1,9 +1,12 @@
 namespace core.codec
 
 pub const MAGIC: [u8; 4] = [0x42, 0x48, 0x4E, 0x44]
-pub const SCHEMA_VERSION: u16 = 1
+pub const SCHEMA_VERSION: u16 = 2
 
+priv const SCHEMA_VERSION_V1: u16 = 1
+priv const SCHEMA_VERSION_V2: u16 = 2
 priv const HEADER_LEN: u64 = 14
+priv const MIN_FOLDER_BYTES: u64 = 21
 priv const CRC32_POLY: u32 = 0xEDB88320
 
 priv const FLAG_PINNED: u8 = 0x01
@@ -29,6 +32,7 @@ pub fn encode_state(state: core.state.CoreState) -> std.bytes.Bytes {
     payload.push_u64_le(state.next_workspace_id())
     payload.push_u64_le(state.next_essential_id())
     payload.push_u64_le(state.next_split_id())
+    payload.push_u64_le(state.next_folder_id())
 
     payload.push_u32_le(state.workspaces.len().to_u32())
     for ws in state.workspaces {
@@ -48,6 +52,7 @@ pub fn encode_state(state: core.state.CoreState) -> std.bytes.Bytes {
         write_str(mut payload, tab.url)
         payload.push_u64_le(tab.last_active_ms)
         payload.push_byte(pack_tab_flags(tab.flags))
+        payload.push_u64_le(tab.folder_id)
     }
 
     payload.push_u32_le(state.essentials.len().to_u32())
@@ -80,6 +85,15 @@ pub fn encode_state(state: core.state.CoreState) -> std.bytes.Bytes {
         payload.push_u64_le(active.workspace_id)
     }
 
+    payload.push_u32_le(state.folders.len().to_u32())
+    for folder in state.folders {
+        payload.push_u64_le(folder.id)
+        payload.push_u64_le(folder.workspace_id)
+        write_str(mut payload, folder.name)
+        let collapsed_byte: u8 = if folder.collapsed { 1 } else { 0 }
+        payload.push_byte(collapsed_byte)
+    }
+
     write_frame(payload)
 }
 
@@ -96,7 +110,7 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         fail .BadMagic
     }
     let version = read_u16_le(mut header)?
-    if version != SCHEMA_VERSION {
+    if version != SCHEMA_VERSION_V1 && version != SCHEMA_VERSION_V2 {
         fail .UnsupportedVersion(version)
     }
     let payload_len = read_u32_le(mut header)?.to_u64()
@@ -118,6 +132,11 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
     let next_workspace_id = read_u64_le(mut r)?
     let next_essential_id = read_u64_le(mut r)?
     let next_split_id = read_u64_le(mut r)?
+    let next_folder_id: u64 = if version == SCHEMA_VERSION_V2 {
+        read_u64_le(mut r)?
+    } else {
+        1
+    }
 
     let ws_count = read_count(mut r, 24)?
     let workspaces: Vec<core.model.Workspace> = Vec.with_capacity<core.model.Workspace>(ws_count)
@@ -136,7 +155,8 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         })
     }
 
-    let tab_count = read_count(mut r, 37)?
+    let tab_min_bytes: u64 = if version == SCHEMA_VERSION_V2 { 45 } else { 37 }
+    let tab_count = read_count(mut r, tab_min_bytes)?
     let tabs: Vec<core.model.TabEntry> = Vec.with_capacity<core.model.TabEntry>(tab_count)
     for _ in 0..tab_count {
         let key = read_str(mut r)?
@@ -147,6 +167,11 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         let last_active_ms = read_u64_le(mut r)?
         let flag_bits = read_u8(mut r)?
         let flags = unpack_tab_flags(flag_bits)?
+        let folder_id: u64 = if version == SCHEMA_VERSION_V2 {
+            read_u64_le(mut r)?
+        } else {
+            0
+        }
         tabs.push(core.model.TabEntry {
             key,
             window_id,
@@ -155,6 +180,7 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
             url,
             last_active_ms,
             flags,
+            folder_id,
         })
     }
 
@@ -212,18 +238,44 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         })
     }
 
+    let folders: Vec<core.model.Folder> = []
+    if version == SCHEMA_VERSION_V2 {
+        let folder_count = read_count(mut r, MIN_FOLDER_BYTES)?
+        folders = Vec.with_capacity<core.model.Folder>(folder_count)
+        for _ in 0..folder_count {
+            let id = read_u64_le(mut r)?
+            let workspace_id = read_u64_le(mut r)?
+            let name = read_str(mut r)?
+            let collapsed_byte = read_u8(mut r)?
+            let collapsed = match collapsed_byte {
+                0 => false
+                1 => true
+                _ => fail .ChecksumMismatch
+            }
+            folders.push(core.model.Folder {
+                id,
+                workspace_id,
+                name,
+                collapsed,
+            })
+        }
+    }
+
     if !r.is_empty() {
         fail .ChecksumMismatch
     }
 
     validate_decoded_state(
         workspaces,
+        tabs,
         essentials,
         splits,
+        folders,
         default_workspace_id,
         next_workspace_id,
         next_essential_id,
         next_split_id,
+        next_folder_id,
     )?
 
     core.state.CoreState.from_snapshot(
@@ -236,8 +288,8 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         next_workspace_id,
         next_essential_id,
         next_split_id,
-        [],
-        1,
+        move folders,
+        next_folder_id,
     )
 }
 
@@ -380,17 +432,20 @@ priv fn read_count(mut r: std.bytes.Reader, min_elem_bytes: u64) -> u64 fails { 
 
 priv fn validate_decoded_state(
     workspaces: Vec<core.model.Workspace>,
+    tabs: Vec<core.model.TabEntry>,
     essentials: Vec<core.model.Essential>,
     splits: Vec<core.model.SplitGroup>,
+    folders: Vec<core.model.Folder>,
     default_workspace_id: u64,
     next_workspace_id: u64,
     next_essential_id: u64,
     next_split_id: u64,
+    next_folder_id: u64,
 ) fails { CodecError } {
     if workspaces.is_empty() {
         fail .ChecksumMismatch
     }
-    if next_workspace_id < 1 || next_essential_id < 1 || next_split_id < 1 {
+    if next_workspace_id < 1 || next_essential_id < 1 || next_split_id < 1 || next_folder_id < 1 {
         fail .ChecksumMismatch
     }
     let has_default = false
@@ -423,6 +478,39 @@ priv fn validate_decoded_state(
         }
         for ratio in split.ratios {
             if !std.f64.is_finite(ratio) || ratio <= 0.0 {
+                fail .ChecksumMismatch
+            }
+        }
+    }
+    for i in 0..folders.len() {
+        let folder = folders[i]
+        if folder.id == 0 || folder.id >= next_folder_id {
+            fail .ChecksumMismatch
+        }
+        for j in (i + 1)..folders.len() {
+            if folders[j].id == folder.id {
+                fail .ChecksumMismatch
+            }
+        }
+        let ws_found = false
+        for ws in workspaces {
+            if ws.id == folder.workspace_id {
+                ws_found = true
+            }
+        }
+        if !ws_found {
+            fail .ChecksumMismatch
+        }
+    }
+    for tab in tabs {
+        if tab.folder_id != 0 {
+            let folder_match = false
+            for folder in folders {
+                if folder.id == tab.folder_id && folder.workspace_id == tab.workspace_id {
+                    folder_match = true
+                }
+            }
+            if !folder_match {
                 fail .ChecksumMismatch
             }
         }
@@ -462,7 +550,7 @@ test "encode and decode full CoreState round-trip" {
     assert encoded_view[1] == MAGIC[1]
     assert encoded_view[2] == MAGIC[2]
     assert encoded_view[3] == MAGIC[3]
-    assert SCHEMA_VERSION == 1
+    assert SCHEMA_VERSION == 2
 
     let decoded = decode_state(encoded)?
     assert_state_eq(decoded, state)
@@ -539,10 +627,7 @@ test "corrupt, truncated, and future-version snapshots fail safely" {
 
     // Valid CRC32 with huge workspace count -> .Truncated (no oversized alloc)
     let huge_count = std.bytes.Bytes.new()
-    huge_count.push_u64_le(1)
-    huge_count.push_u64_le(2)
-    huge_count.push_u64_le(1)
-    huge_count.push_u64_le(1)
+    push_counters(mut huge_count, 1, 2, 1, 1)
     huge_count.push_u32_le(0xFFFFFFFF)
     assert is_codec_error(try decode_state(write_frame(huge_count)), .Truncated)
 
@@ -561,10 +646,7 @@ test "corrupt, truncated, and future-version snapshots fail safely" {
 
     // Valid CRC32 with reserved TabFlags bit set -> .ChecksumMismatch
     let bad_flags = std.bytes.Bytes.new()
-    bad_flags.push_u64_le(1)
-    bad_flags.push_u64_le(2)
-    bad_flags.push_u64_le(1)
-    bad_flags.push_u64_le(1)
+    push_counters(mut bad_flags, 1, 2, 1, 1)
     bad_flags.push_u32_le(0)
     bad_flags.push_u32_le(1)
     write_str(mut bad_flags, "t1")
@@ -574,6 +656,7 @@ test "corrupt, truncated, and future-version snapshots fail safely" {
     write_str(mut bad_flags, "https://example.com")
     bad_flags.push_u64_le(10)
     bad_flags.push_byte(0x80)
+    bad_flags.push_u64_le(0)
     assert is_codec_error(try decode_state(write_frame(bad_flags)), .ChecksumMismatch)
 
     // Standard IEEE CRC32 check vector
@@ -633,6 +716,7 @@ test "decode_state rejects valid-CRC snapshots with broken invariants" {
     empty_ws.push_u32_le(0)
     empty_ws.push_u32_le(0)
     empty_ws.push_u32_le(0)
+    empty_ws.push_u32_le(0)
     assert is_codec_error(try decode_state(write_frame(empty_ws)), .ChecksumMismatch)
 
     // default_workspace_id not present in workspaces
@@ -640,6 +724,7 @@ test "decode_state rejects valid-CRC snapshots with broken invariants" {
     push_counters(mut missing_default, 99, 100, 1, 1)
     missing_default.push_u32_le(1)
     push_workspace(mut missing_default, 1)
+    missing_default.push_u32_le(0)
     missing_default.push_u32_le(0)
     missing_default.push_u32_le(0)
     missing_default.push_u32_le(0)
@@ -655,6 +740,7 @@ test "decode_state rejects valid-CRC snapshots with broken invariants" {
     bad_next_ws.push_u32_le(0)
     bad_next_ws.push_u32_le(0)
     bad_next_ws.push_u32_le(0)
+    bad_next_ws.push_u32_le(0)
     assert is_codec_error(try decode_state(write_frame(bad_next_ws)), .ChecksumMismatch)
 
     // next_essential_id == 0 and next_essential_id <= existing essential id
@@ -662,6 +748,7 @@ test "decode_state rejects valid-CRC snapshots with broken invariants" {
     push_counters(mut zero_next_ess, 1, 2, 0, 1)
     zero_next_ess.push_u32_le(1)
     push_workspace(mut zero_next_ess, 1)
+    zero_next_ess.push_u32_le(0)
     zero_next_ess.push_u32_le(0)
     zero_next_ess.push_u32_le(0)
     zero_next_ess.push_u32_le(0)
@@ -678,6 +765,7 @@ test "decode_state rejects valid-CRC snapshots with broken invariants" {
     write_str(mut bad_next_ess, "e1")
     write_str(mut bad_next_ess, "E")
     write_str(mut bad_next_ess, "https://example.com")
+    bad_next_ess.push_u32_le(0)
     bad_next_ess.push_u32_le(0)
     bad_next_ess.push_u32_le(0)
     bad_next_ess.push_u32_le(0)
@@ -727,10 +815,7 @@ priv fn push_counters(
     next_ess: u64,
     next_split: u64,
 ) {
-    out.push_u64_le(default_ws)
-    out.push_u64_le(next_ws)
-    out.push_u64_le(next_ess)
-    out.push_u64_le(next_split)
+    push_v2_counters(mut out, default_ws, next_ws, next_ess, next_split, 1)
 }
 
 priv fn push_workspace(mut out: std.bytes.Bytes, id: u64) {
@@ -771,6 +856,7 @@ priv fn build_split_payload(
     for ratio in ratios {
         out.push_u64_le(std.f64.to_bits(ratio))
     }
+    out.push_u32_le(0)
     out.push_u32_le(0)
     out
 }
@@ -815,6 +901,7 @@ priv fn assert_state_eq(got: core.state.CoreState, want: core.state.CoreState) {
     assert got.next_workspace_id() == want.next_workspace_id()
     assert got.next_essential_id() == want.next_essential_id()
     assert got.next_split_id() == want.next_split_id()
+    assert got.next_folder_id() == want.next_folder_id()
 
     assert got.workspaces.len() == want.workspaces.len()
     for i in 0..want.workspaces.len() {
@@ -852,6 +939,11 @@ priv fn assert_state_eq(got: core.state.CoreState, want: core.state.CoreState) {
     for i in 0..want.active_workspaces.len() {
         assert got.active_workspaces[i] == want.active_workspaces[i]
     }
+
+    assert got.folders.len() == want.folders.len()
+    for i in 0..want.folders.len() {
+        assert got.folders[i] == want.folders[i]
+    }
 }
 
 priv fn is_codec_error<T>(res: Result<T, CodecError>, expected: CodecError) -> bool {
@@ -859,4 +951,348 @@ priv fn is_codec_error<T>(res: Result<T, CodecError>, expected: CodecError) -> b
         .Err(err) => err == expected
         .Ok(_) => false
     }
+}
+
+priv fn write_frame_with_version(payload: [u8], version: u16) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(HEADER_LEN + payload.len())
+    out.push_bytes(MAGIC)
+    out.push_u16_le(version)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_u32_le(crc32(payload))
+    out.push_bytes(payload)
+    out
+}
+
+priv fn push_v2_counters(
+    mut out: std.bytes.Bytes,
+    default_ws: u64,
+    next_ws: u64,
+    next_ess: u64,
+    next_split: u64,
+    next_folder: u64,
+) {
+    out.push_u64_le(default_ws)
+    out.push_u64_le(next_ws)
+    out.push_u64_le(next_ess)
+    out.push_u64_le(next_split)
+    out.push_u64_le(next_folder)
+}
+
+priv fn push_v2_tab(
+    mut out: std.bytes.Bytes,
+    key: str,
+    window_id: u64,
+    workspace_id: u64,
+    folder_id: u64,
+) {
+    write_str(mut out, key)
+    out.push_u64_le(window_id)
+    out.push_u64_le(workspace_id)
+    write_str(mut out, "Title")
+    write_str(mut out, "https://example.com")
+    out.push_u64_le(1000)
+    out.push_byte(0)
+    out.push_u64_le(folder_id)
+}
+
+priv fn push_v2_folder(
+    mut out: std.bytes.Bytes,
+    id: u64,
+    workspace_id: u64,
+    name: str,
+    collapsed: u8,
+) {
+    out.push_u64_le(id)
+    out.push_u64_le(workspace_id)
+    write_str(mut out, name)
+    out.push_byte(collapsed)
+}
+
+test "v2 roundtrip preserves folders collapsed state and tab folder_id" {
+    assert SCHEMA_VERSION == 2
+
+    let state = core.state.CoreState.new()
+    let ws1 = state.default_workspace_id
+    let ws2 = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    let f1_res = try state.create_folder(ws1, "Reading")
+    let .Ok(f1) = f1_res else {
+        assert false
+        return
+    }
+    let f2_res = try state.create_folder(ws2, "Sprint")
+    let .Ok(f2) = f2_res else {
+        assert false
+        return
+    }
+    assert (try state.set_folder_collapsed(f1, true)).is_ok()
+    assert (try state.set_folder_collapsed(f2, false)).is_ok()
+
+    assert (try state.register_tab(1, ws1, "t1", "Article", "https://example.com/a", 100)).is_ok()
+    assert (try state.register_tab(1, ws1, "t2", "Loose", "https://example.com/b", 200)).is_ok()
+    assert (try state.register_tab(1, ws2, "t3", "Ticket", "https://example.com/c", 300)).is_ok()
+    assert (try state.set_tab_folder("t1", f1)).is_ok()
+    assert (try state.set_tab_folder("t3", f2)).is_ok()
+
+    let encoded = encode_state(state)
+    let encoded_view = encoded.view_of()
+    assert encoded_view[4] == 2
+    assert encoded_view[5] == 0
+
+    let decoded = decode_state(encoded)?
+    assert_state_eq(decoded, state)
+    assert decoded.next_folder_id() == state.next_folder_id()
+    assert decoded.folders.len() == 2
+    assert decoded.folders[0] == core.model.Folder {
+        id: f1,
+        workspace_id: ws1,
+        name: "Reading",
+        collapsed: true,
+    }
+    assert decoded.folders[1] == core.model.Folder {
+        id: f2,
+        workspace_id: ws2,
+        name: "Sprint",
+        collapsed: false,
+    }
+    assert decoded.tabs[0].folder_id == f1
+    assert decoded.tabs[1].folder_id == 0
+    assert decoded.tabs[2].folder_id == f2
+
+    let next_f = try decoded.create_folder(ws1, "More")
+    let .Ok(f3) = next_f else {
+        assert false
+        return
+    }
+    assert f3 == state.next_folder_id()
+}
+
+test "v1 snapshot decodes cleanly into v2 CoreState" {
+    let payload = std.bytes.Bytes.new()
+    // v1 counters: default_ws=1, next_ws=3, next_ess=2, next_split=2
+    payload.push_u64_le(1)
+    payload.push_u64_le(3)
+    payload.push_u64_le(2)
+    payload.push_u64_le(2)
+
+    // 2 workspaces
+    payload.push_u32_le(2)
+    payload.push_u64_le(1)
+    write_str(mut payload, "Personal")
+    write_str(mut payload, "home")
+    write_str(mut payload, "gray")
+    payload.push_u32_le(0)
+    payload.push_u64_le(2)
+    write_str(mut payload, "Work")
+    write_str(mut payload, "briefcase")
+    write_str(mut payload, "blue")
+    payload.push_u32_le(2)
+
+    // 2 tabs (v1 layout: no folder_id)
+    payload.push_u32_le(2)
+    write_str(mut payload, "tab-a")
+    payload.push_u64_le(1)
+    payload.push_u64_le(1)
+    write_str(mut payload, "Alpha")
+    write_str(mut payload, "https://alpha.example")
+    payload.push_u64_le(1111)
+    payload.push_byte(FLAG_PINNED | FLAG_ACTIVE)
+
+    write_str(mut payload, "tab-b")
+    payload.push_u64_le(1)
+    payload.push_u64_le(2)
+    write_str(mut payload, "Beta")
+    write_str(mut payload, "https://beta.example")
+    payload.push_u64_le(2222)
+    payload.push_byte(FLAG_DISCARDED)
+
+    // 1 essential
+    payload.push_u32_le(1)
+    payload.push_u64_le(1)
+    write_str(mut payload, "ess-1")
+    write_str(mut payload, "Mail")
+    write_str(mut payload, "https://mail.example")
+    payload.push_u32_le(0)
+
+    // 1 split
+    payload.push_u32_le(1)
+    payload.push_u64_le(1)
+    payload.push_u64_le(1)
+    payload.push_u64_le(1)
+    payload.push_u32_le(2)
+    write_str(mut payload, "tab-a")
+    write_str(mut payload, "tab-b")
+    payload.push_u32_le(2)
+    payload.push_u64_le(std.f64.to_bits(0.4))
+    payload.push_u64_le(std.f64.to_bits(0.6))
+
+    // 2 active workspaces
+    payload.push_u32_le(2)
+    payload.push_u64_le(1)
+    payload.push_u64_le(2)
+    payload.push_u64_le(2)
+    payload.push_u64_le(1)
+
+    let v1_frame = write_frame_with_version(payload, 1)
+    let decoded = decode_state(v1_frame)?
+
+    assert decoded.default_workspace_id == 1
+    assert decoded.next_workspace_id() == 3
+    assert decoded.next_essential_id() == 2
+    assert decoded.next_split_id() == 2
+    assert decoded.next_folder_id() == 1
+    assert decoded.folders.len() == 0
+
+    assert decoded.workspaces.len() == 2
+    assert decoded.workspaces[0].name == "Personal"
+    assert decoded.workspaces[1].name == "Work"
+    assert decoded.workspaces[1].user_context_id == 2
+
+    assert decoded.tabs.len() == 2
+    assert decoded.tabs[0].key == "tab-a"
+    assert decoded.tabs[0].flags.pinned
+    assert decoded.tabs[0].flags.active
+    assert decoded.tabs[0].folder_id == 0
+    assert decoded.tabs[1].key == "tab-b"
+    assert decoded.tabs[1].flags.discarded
+    assert decoded.tabs[1].folder_id == 0
+
+    assert decoded.essentials.len() == 1
+    assert decoded.essentials[0].key == "ess-1"
+
+    assert decoded.splits.len() == 1
+    assert decoded.splits[0].id == 1
+    assert decoded.splits[0].tab_keys.len() == 2
+    assert std.f64.to_bits(decoded.splits[0].ratios[0]) == std.f64.to_bits(0.4)
+
+    assert decoded.active_workspaces.len() == 2
+    assert decoded.active_workspaces[0] == core.model.WindowWorkspace {
+        window_id: 1,
+        workspace_id: 2,
+    }
+
+    // Unsupported versions: 0 and 3
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(payload, 0)),
+        .UnsupportedVersion(0),
+    )
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(payload, 3)),
+        .UnsupportedVersion(3),
+    )
+}
+
+test "v2 decoder rejects invalid folder references and OOM folder counts" {
+    // 1) Inflated folder_count -> .Truncated (OOM guard)
+    let huge_folders = std.bytes.Bytes.new()
+    push_v2_counters(mut huge_folders, 1, 2, 1, 1, 1)
+    huge_folders.push_u32_le(1)
+    push_workspace(mut huge_folders, 1)
+    huge_folders.push_u32_le(0)
+    huge_folders.push_u32_le(0)
+    huge_folders.push_u32_le(0)
+    huge_folders.push_u32_le(0)
+    huge_folders.push_u32_le(0xFFFFFFFF)
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(huge_folders, 2)),
+        .Truncated,
+    )
+
+    // 2) folder_count = 2 with only 17 bytes remaining -> .Truncated
+    let short_folders = std.bytes.Bytes.new()
+    push_v2_counters(mut short_folders, 1, 2, 1, 1, 3)
+    short_folders.push_u32_le(1)
+    push_workspace(mut short_folders, 1)
+    short_folders.push_u32_le(0)
+    short_folders.push_u32_le(0)
+    short_folders.push_u32_le(0)
+    short_folders.push_u32_le(0)
+    short_folders.push_u32_le(2)
+    push_zeroes(mut short_folders, 17)
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(short_folders, 2)),
+        .Truncated,
+    )
+
+    // 3) Folder referencing a non-existent workspace_id -> .ChecksumMismatch
+    let bad_folder_ws = std.bytes.Bytes.new()
+    push_v2_counters(mut bad_folder_ws, 1, 2, 1, 1, 2)
+    bad_folder_ws.push_u32_le(1)
+    push_workspace(mut bad_folder_ws, 1)
+    bad_folder_ws.push_u32_le(0)
+    bad_folder_ws.push_u32_le(0)
+    bad_folder_ws.push_u32_le(0)
+    bad_folder_ws.push_u32_le(0)
+    bad_folder_ws.push_u32_le(1)
+    push_v2_folder(mut bad_folder_ws, 1, 999, "Ghost", 0)
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(bad_folder_ws, 2)),
+        .ChecksumMismatch,
+    )
+
+    // 4) Tab referencing a non-existent folder_id -> .ChecksumMismatch
+    let missing_folder = std.bytes.Bytes.new()
+    push_v2_counters(mut missing_folder, 1, 2, 1, 1, 2)
+    missing_folder.push_u32_le(1)
+    push_workspace(mut missing_folder, 1)
+    missing_folder.push_u32_le(1)
+    push_v2_tab(mut missing_folder, "t1", 1, 1, 42)
+    missing_folder.push_u32_le(0)
+    missing_folder.push_u32_le(0)
+    missing_folder.push_u32_le(0)
+    missing_folder.push_u32_le(0)
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(missing_folder, 2)),
+        .ChecksumMismatch,
+    )
+
+    // 5) Tab referencing a folder in a different workspace -> .ChecksumMismatch
+    let cross_ws = std.bytes.Bytes.new()
+    push_v2_counters(mut cross_ws, 1, 3, 1, 1, 2)
+    cross_ws.push_u32_le(2)
+    push_workspace(mut cross_ws, 1)
+    push_workspace(mut cross_ws, 2)
+    cross_ws.push_u32_le(1)
+    push_v2_tab(mut cross_ws, "t1", 1, 1, 1)
+    cross_ws.push_u32_le(0)
+    cross_ws.push_u32_le(0)
+    cross_ws.push_u32_le(0)
+    cross_ws.push_u32_le(1)
+    push_v2_folder(mut cross_ws, 1, 2, "WorkFolder", 0)
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(cross_ws, 2)),
+        .ChecksumMismatch,
+    )
+
+    // 6) Folder with id >= next_folder_id or id == 0 -> .ChecksumMismatch
+    let bad_next_folder = std.bytes.Bytes.new()
+    push_v2_counters(mut bad_next_folder, 1, 2, 1, 1, 1)
+    bad_next_folder.push_u32_le(1)
+    push_workspace(mut bad_next_folder, 1)
+    bad_next_folder.push_u32_le(0)
+    bad_next_folder.push_u32_le(0)
+    bad_next_folder.push_u32_le(0)
+    bad_next_folder.push_u32_le(0)
+    bad_next_folder.push_u32_le(1)
+    push_v2_folder(mut bad_next_folder, 1, 1, "BadId", 0)
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(bad_next_folder, 2)),
+        .ChecksumMismatch,
+    )
+
+    // 7) Folder with invalid collapsed byte (2) -> .ChecksumMismatch
+    let bad_collapsed = std.bytes.Bytes.new()
+    push_v2_counters(mut bad_collapsed, 1, 2, 1, 1, 2)
+    bad_collapsed.push_u32_le(1)
+    push_workspace(mut bad_collapsed, 1)
+    bad_collapsed.push_u32_le(0)
+    bad_collapsed.push_u32_le(0)
+    bad_collapsed.push_u32_le(0)
+    bad_collapsed.push_u32_le(0)
+    bad_collapsed.push_u32_le(1)
+    push_v2_folder(mut bad_collapsed, 1, 1, "BadBool", 2)
+    assert is_codec_error(
+        try decode_state(write_frame_with_version(bad_collapsed, 2)),
+        .ChecksumMismatch,
+    )
 }
