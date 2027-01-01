@@ -126,15 +126,12 @@ pub fn CoreState.reconcile_restored_tab(
     url: str,
     now_ms: u64,
 ) -> u64 {
-    let _ = maybe_user_context_id
-    let target_ws = match maybe_workspace_id {
-        .Some(ws_id) => if find_workspace_index(s.workspaces, ws_id).is_some() {
-            ws_id
-        } else {
-            s.default_workspace_id
-        }
-        .None => s.default_workspace_id
-    }
+    let target_ws = resolve_workspace_for_restore(
+        s.workspaces,
+        s.default_workspace_id,
+        maybe_workspace_id,
+        maybe_user_context_id,
+    )
     if find_tab_index(s.tabs, key).is_some() {
         for tab in mut s.tabs {
             if tab.key == key {
@@ -272,7 +269,10 @@ pub fn CoreState.create_split(
                 fail .DuplicateTab
             }
         }
-        if find_tab_index(s.tabs, key).is_none() {
+        let .Some(tab_idx) = find_tab_index(s.tabs, key) else {
+            fail .NotFound
+        }
+        if !tab_matches_split_scope(s.tabs[tab_idx], window_id, workspace_id) {
             fail .NotFound
         }
         if tab_in_any_split(s.splits, key) {
@@ -309,7 +309,12 @@ pub fn CoreState.add_split_pane(
     if s.splits[idx].tab_keys.len() >= core.model.MAX_SPLIT_PANES {
         fail .SplitPaneLimitExceeded
     }
-    if find_tab_index(s.tabs, tab_key).is_none() {
+    let split_window_id = s.splits[idx].window_id
+    let split_workspace_id = s.splits[idx].workspace_id
+    let .Some(tab_idx) = find_tab_index(s.tabs, tab_key) else {
+        fail .NotFound
+    }
+    if !tab_matches_split_scope(s.tabs[tab_idx], split_window_id, split_workspace_id) {
         fail .NotFound
     }
     if tab_in_any_split(s.splits, tab_key) {
@@ -385,6 +390,52 @@ priv fn find_workspace_index(workspaces: Vec<core.model.Workspace>, id: u64) -> 
         }
     }
     .None
+}
+
+priv fn find_workspace_by_user_context(
+    workspaces: Vec<core.model.Workspace>,
+    user_context_id: u32,
+) -> Option<u64> {
+    for ws in workspaces {
+        if ws.user_context_id == user_context_id {
+            return .Some(ws.id)
+        }
+    }
+    .None
+}
+
+priv fn resolve_workspace_for_restore(
+    workspaces: Vec<core.model.Workspace>,
+    default_workspace_id: u64,
+    maybe_workspace_id: Option<u64>,
+    maybe_user_context_id: Option<u32>,
+) -> u64 {
+    if maybe_workspace_id is .Some(ws_id) {
+        if find_workspace_index(workspaces, ws_id) is .Some(idx) {
+            return match maybe_user_context_id {
+                .Some(cid) => {
+                    if workspaces[idx].user_context_id == cid {
+                        ws_id
+                    } else {
+                        find_workspace_by_user_context(workspaces, cid) ?? default_workspace_id
+                    }
+                }
+                .None => ws_id
+            }
+        }
+    }
+    match maybe_user_context_id {
+        .Some(cid) => find_workspace_by_user_context(workspaces, cid) ?? default_workspace_id
+        .None => default_workspace_id
+    }
+}
+
+priv fn tab_matches_split_scope(
+    tab: core.model.TabEntry,
+    window_id: u64,
+    workspace_id: u64,
+) -> bool {
+    tab.window_id == window_id && (tab.flags.essential || tab.workspace_id == workspace_id)
 }
 
 priv fn find_tab_index(tabs: Vec<core.model.TabEntry>, key: str) -> Option<u64> {
@@ -562,23 +613,89 @@ test "reconcile_restored_tab attaches orphaned workspace to default" {
         1,
         "orphan-1",
         .Some(999),
-        .Some(2),
+        .None,
         "Orphaned",
         "https://orphan.example",
         500,
     )
     assert attached == 1
 
+    let orphan_ctx = state.reconcile_restored_tab(
+        1,
+        "orphan-ctx",
+        .Some(999),
+        .Some(99),
+        "Orphaned Ctx",
+        "https://orphan-ctx.example",
+        501,
+    )
+    assert orphan_ctx == 1
+
+    let mismatch_orphan = state.reconcile_restored_tab(
+        1,
+        "mismatch-orphan",
+        .Some(ws_b),
+        .Some(99),
+        "Mismatch Orphan",
+        "https://mismatch.example",
+        502,
+    )
+    assert mismatch_orphan == 1
+
+    let mismatch_match = state.reconcile_restored_tab(
+        1,
+        "mismatch-match",
+        .Some(ws_b),
+        .Some(0),
+        "Mismatch Personal",
+        "https://personal.example",
+        503,
+    )
+    assert mismatch_match == 1
+
     let kept = state.reconcile_restored_tab(
         1,
         "valid-1",
         .Some(ws_b),
-        .None,
+        .Some(2),
         "Valid",
         "https://valid.example",
-        501,
+        504,
     )
     assert kept == ws_b
+
+    let kept_none_ctx = state.reconcile_restored_tab(
+        1,
+        "valid-2",
+        .Some(ws_b),
+        .None,
+        "Valid No Ctx",
+        "https://valid2.example",
+        505,
+    )
+    assert kept_none_ctx == ws_b
+
+    let none_ws_match_ctx = state.reconcile_restored_tab(
+        1,
+        "ctx-match-1",
+        .None,
+        .Some(2),
+        "Ctx Match",
+        "https://ctx.example",
+        506,
+    )
+    assert none_ws_match_ctx == ws_b
+
+    let orphan_ws_match_ctx = state.reconcile_restored_tab(
+        1,
+        "ctx-match-2",
+        .Some(999),
+        .Some(2),
+        "Orphan WS Ctx Match",
+        "https://ctx2.example",
+        507,
+    )
+    assert orphan_ws_match_ctx == ws_b
 
     let none_ws = state.reconcile_restored_tab(
         1,
@@ -587,14 +704,57 @@ test "reconcile_restored_tab attaches orphaned workspace to default" {
         .None,
         "No WS",
         "https://none.example",
-        502,
+        508,
     )
     assert none_ws == 1
 
     let visible = unwrap_keys(try state.switch_workspace(1, 1))
-    assert visible.len() == 2
+    assert visible.len() == 5
     assert visible[0] == "orphan-1"
-    assert visible[1] == "none-1"
+    assert visible[1] == "orphan-ctx"
+    assert visible[2] == "mismatch-orphan"
+    assert visible[3] == "mismatch-match"
+    assert visible[4] == "none-1"
+
+    let visible_b = unwrap_keys(try state.switch_workspace(1, ws_b))
+    assert visible_b.len() == 4
+    assert visible_b[0] == "valid-1"
+    assert visible_b[1] == "valid-2"
+    assert visible_b[2] == "ctx-match-1"
+    assert visible_b[3] == "ctx-match-2"
+}
+
+test "split view enforces window and workspace ownership except essentials" {
+    let state = CoreState.new()
+    let ws_a = state.default_workspace_id
+    let ws_b = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    assert (try state.register_tab(1, ws_a, "w1a1", "W1 A1", "https://a1.example", 1)).is_ok()
+    assert (try state.register_tab(1, ws_a, "w1a2", "W1 A2", "https://a2.example", 2)).is_ok()
+    assert (try state.register_tab(1, ws_b, "w1b", "W1 B", "https://b.example", 3)).is_ok()
+    assert (try state.register_tab(2, ws_a, "w2a", "W2 A", "https://w2a.example", 4)).is_ok()
+    assert (try state.register_tab(1, ws_b, "w1b-ess", "W1 B Ess", "https://ess.example", 5)).is_ok()
+    assert (try state.register_tab(1, ws_b, "w1b-ess-2", "W1 B Ess 2", "https://ess1b.example", 6)).is_ok()
+    assert (try state.register_tab(2, ws_b, "w2b-ess", "W2 B Ess", "https://ess2.example", 7)).is_ok()
+    let _ = state.add_essential("w1b-ess", "W1 B Ess", "https://ess.example", 2)
+    let _ = state.add_essential("w1b-ess-2", "W1 B Ess 2", "https://ess1b.example", 2)
+    let _ = state.add_essential("w2b-ess", "W2 B Ess", "https://ess2.example", 2)
+
+    assert is_state_error(try state.create_split(1, ws_a, ["w1a1", "w2a"]), .NotFound)
+    assert is_state_error(try state.create_split(1, ws_a, ["w1a1", "w1b"]), .NotFound)
+    assert is_state_error(try state.create_split(1, ws_a, ["w1a1", "w2b-ess"]), .NotFound)
+
+    let split_res = try state.create_split(1, ws_a, ["w1a1", "w1b-ess"])
+    let .Ok(split_id) = split_res else {
+        assert false
+        return
+    }
+    assert is_state_error(try state.add_split_pane(split_id, "w2a"), .NotFound)
+    assert is_state_error(try state.add_split_pane(split_id, "w1b"), .NotFound)
+    assert is_state_error(try state.add_split_pane(split_id, "w2b-ess"), .NotFound)
+    assert (try state.add_split_pane(split_id, "w1b-ess-2")).is_ok()
+    assert (try state.add_split_pane(split_id, "w1a2")).is_ok()
+    assert state.splits[0].tab_keys.len() == 4
 }
 
 test "split view enforces 4-pane cap and dissolves at 1 pane" {
