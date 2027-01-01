@@ -78,4 +78,16 @@ if BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" "999999" "$TMP_ROOT/not-an-app" 
   exit 1
 fi
 
+# 4. Test invalid PARENT_PID (0, 1, non-numeric) rejected immediately without waiting
+TARGET_APP4="$TMP_ROOT/PidCheck.app"
+STAGING_DIR4="$TMP_ROOT/staging4"
+STAGED_APP4="$STAGING_DIR4/Bloodhound.app"
+mkdir -p "$TARGET_APP4/Contents/MacOS" "$STAGED_APP4/Contents/MacOS"
+for BAD_PID in 0 1 abc; do
+  if BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" "$BAD_PID" "$TARGET_APP4" "$STAGED_APP4" "$STAGING_DIR4" 2>/dev/null; then
+    echo "FAIL: expected non-zero exit for invalid PARENT_PID '$BAD_PID'" >&2
+    exit 1
+  fi
+done
+
 echo "PASS: bloodhound-apply-update.sh tests"

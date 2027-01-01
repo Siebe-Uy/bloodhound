@@ -8,6 +8,7 @@ import {
   parseSha256Sums,
   selectReleaseAssets,
   createBloodhoundUpdater,
+  getSharedBloodhoundUpdater,
 } from "../modules/BloodhoundUpdater.sys.mjs";
 import {
   createSidebarController,
@@ -141,8 +142,9 @@ test("checkForUpdates caches ETag, handles 304 Not Modified, and respects checkI
   await updater.checkForUpdates({ force: false });
   assert.equal(requests.length, 1);
 
-  // Forced check sends If-None-Match and handles 304 cleanly
-  await updater.checkForUpdates({ force: true });
+  // After interval elapses: non-forced check sends If-None-Match and handles 304 cleanly
+  nowMs += 60_000;
+  await updater.checkForUpdates({ force: false });
   assert.equal(requests.length, 2);
   assert.equal(requests[1].headers["If-None-Match"], '"etag-1"');
   assert.equal(updater.getState().status, "up_to_date");
@@ -328,6 +330,130 @@ test("downloadUpdate cleans up staging directory on SHA-256 mismatch", async () 
   assert.equal(updater.getState().status, "error");
   assert.match(updater.getState().error, /SHA-256/i);
   assert.deepEqual(removedDirs, ["/Users/test/Library/Caches/Bloodhound/updates/0.2.0"]);
+});
+
+test("ETag 304 never hides updates after restart, dismiss, or forced check, and preserves read_only", async () => {
+  // 1. Simulated restart: persisted ETag in prefs, fresh updater instance (empty in-memory state)
+  const restartPrefs = createMemoryPrefs({
+    [UPDATER_PREFS.APP_VERSION]: "0.1.0",
+    [UPDATER_PREFS.ENABLED]: true,
+    [UPDATER_PREFS.ETAG]: '"stale-etag"',
+    [UPDATER_PREFS.LAST_CHECK_MS]: "0",
+  });
+  const seenHeaders = [];
+  const restartUpdater = createBloodhoundUpdater({
+    prefs: restartPrefs,
+    fetchFn: async (_url, init) => {
+      seenHeaders.push(init?.headers ?? {});
+      return {
+        status: 200,
+        ok: true,
+        headers: new Map([["etag", '"etag-2"']]),
+        json: async () => makeRelease({ tag: "v0.2.0" }),
+      };
+    },
+    resolveCurrentAppBundle: () => ({ appPath: "/Applications/Bloodhound.app", writable: true }),
+  });
+  await restartUpdater.checkForUpdates({ force: false });
+  assert.equal(seenHeaders[0]["If-None-Match"], undefined);
+  assert.equal(restartUpdater.getState().status, "available");
+
+  // 2. After dismiss, forced check must NOT send If-None-Match
+  restartUpdater.dismissUpdate();
+  await restartUpdater.checkForUpdates({ force: true });
+  assert.equal(seenHeaders[1]["If-None-Match"], undefined);
+  assert.equal(restartUpdater.getState().status, "available");
+
+  // 3. Read-only DMG receiving 304 on next background check must stay read_only
+  let nowMs = 1_000_000;
+  let callCount = 0;
+  const roUpdater = createBloodhoundUpdater({
+    prefs: createMemoryPrefs({
+      [UPDATER_PREFS.APP_VERSION]: "0.1.0",
+      [UPDATER_PREFS.ENABLED]: true,
+      [UPDATER_PREFS.CHECK_INTERVAL_MS]: 1000,
+    }),
+    now: () => nowMs,
+    fetchFn: async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Map([["etag", '"ro-etag"']]),
+          json: async () => makeRelease({ tag: "v0.2.0" }),
+        };
+      }
+      return { status: 304, ok: false, headers: new Map() };
+    },
+    resolveCurrentAppBundle: () => ({
+      appPath: "/Volumes/Bloodhound/Bloodhound.app",
+      writable: false,
+      reason: "read_only_volume",
+    }),
+  });
+  await roUpdater.checkForUpdates({ force: false });
+  assert.equal(roUpdater.getState().status, "read_only");
+  nowMs += 5000;
+  await roUpdater.checkForUpdates({ force: false });
+  assert.equal(roUpdater.getState().status, "read_only");
+});
+
+test("release.html_url enforces https://, downloadUpdate guards read_only/re-entrancy, and singleton shares instance", async () => {
+  let downloadCalls = 0;
+  const roRelease = {
+    ...makeRelease({ tag: "v0.2.0" }),
+    html_url: "javascript:alert(1)",
+  };
+  const roUpdater = createBloodhoundUpdater({
+    prefs: createMemoryPrefs({ [UPDATER_PREFS.APP_VERSION]: "0.1.0", [UPDATER_PREFS.ENABLED]: true }),
+    fetchFn: async () => ({ status: 200, ok: true, headers: new Map(), json: async () => roRelease }),
+    resolveCurrentAppBundle: () => ({ appPath: "/Volumes/Bloodhound/Bloodhound.app", writable: false }),
+    downloadAndHashFile: async () => {
+      downloadCalls += 1;
+      return "a".repeat(64);
+    },
+  });
+  await roUpdater.checkForUpdates({ force: true });
+  assert.equal(roUpdater.getState().status, "read_only");
+  assert.equal(roUpdater.getState().releaseUrl, "https://github.com/Siebe-Uy/bloodhound/releases/latest");
+  await roUpdater.downloadUpdate();
+  assert.equal(downloadCalls, 0);
+  assert.equal(roUpdater.getState().status, "read_only");
+
+  // applyUpdateAndRestart rejects invalid pid <= 1
+  const badPidUpdater = createBloodhoundUpdater({
+    prefs: createMemoryPrefs({ [UPDATER_PREFS.APP_VERSION]: "0.1.0", [UPDATER_PREFS.ENABLED]: true }),
+    fetchFn: async (url) => {
+      if (url.endsWith("releases/latest")) {
+        return { status: 200, ok: true, headers: new Map(), json: async () => makeRelease({ tag: "v0.2.0" }) };
+      }
+      return {
+        status: 200,
+        ok: true,
+        headers: new Map(),
+        text: async () => `${"c".repeat(64)}  Bloodhound-0.2.0-macos-arm64.tar.gz\n`,
+      };
+    },
+    resolveCurrentAppBundle: () => ({ appPath: "/Applications/Bloodhound.app", writable: true }),
+    getCacheDir: () => "/tmp/bh-test",
+    makeDir: async () => {},
+    pathExists: async (p) => p.endsWith("/Contents/MacOS"),
+    downloadAndHashFile: async () => "c".repeat(64),
+    extractArchive: async () => {},
+    getPid: () => 0,
+    spawnSwapHelper: async () => {
+      throw new Error("should not spawn with pid 0");
+    },
+  });
+  await badPidUpdater.checkForUpdates({ force: true });
+  await badPidUpdater.downloadUpdate();
+  assert.equal(await badPidUpdater.applyUpdateAndRestart(), false);
+
+  // Singleton returns same instance
+  const a = getSharedBloodhoundUpdater({ prefs: createMemoryPrefs() });
+  const b = getSharedBloodhoundUpdater({ prefs: createMemoryPrefs() });
+  assert.equal(a, b);
 });
 
 function createFakeDom() {

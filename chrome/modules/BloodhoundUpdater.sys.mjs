@@ -326,6 +326,7 @@ export function createBloodhoundUpdater(deps = {}) {
 
   let pendingAssets = null;
   let currentAppPath = "";
+  let hasInMemoryCheck = false;
   let timerId = null;
   const listeners = new Set();
 
@@ -377,7 +378,7 @@ export function createBloodhoundUpdater(deps = {}) {
       "User-Agent": `Bloodhound/${currentVersion}`,
     };
     const cachedEtag = prefs.getString(UPDATER_PREFS.ETAG, "");
-    if (cachedEtag) {
+    if (!force && hasInMemoryCheck && cachedEtag) {
       headers["If-None-Match"] = cachedEtag;
     }
 
@@ -389,10 +390,13 @@ export function createBloodhoundUpdater(deps = {}) {
       const resp = await fetchFn(url, { headers });
       if (resp.status === 304) {
         prefs.setString(UPDATER_PREFS.LAST_CHECK_MS, String(currentTime));
+        let nextStatus = "up_to_date";
+        if (state.availableVersion && isNewerVersion(currentVersion, state.availableVersion)) {
+          const bundle = resolveCurrentAppBundle();
+          nextStatus = bundle.writable ? "available" : "read_only";
+        }
         emit({
-          status: state.availableVersion && isNewerVersion(currentVersion, state.availableVersion)
-            ? "available"
-            : "up_to_date",
+          status: nextStatus,
           currentVersion,
           error: "",
         });
@@ -407,6 +411,7 @@ export function createBloodhoundUpdater(deps = {}) {
         prefs.setString(UPDATER_PREFS.ETAG, newEtag);
       }
       prefs.setString(UPDATER_PREFS.LAST_CHECK_MS, String(currentTime));
+      hasInMemoryCheck = true;
 
       const release = await resp.json();
       if (!release || release.draft || release.prerelease) {
@@ -434,10 +439,12 @@ export function createBloodhoundUpdater(deps = {}) {
 
       const bundle = resolveCurrentAppBundle();
       currentAppPath = bundle.appPath || "";
-      pendingAssets = assets;
-      const releaseUrl = String(release.html_url ?? `https://github.com/${repo}/releases/latest`);
+      const fallbackUrl = `https://github.com/${repo}/releases/latest`;
+      const rawHtmlUrl = typeof release.html_url === "string" ? release.html_url : "";
+      const releaseUrl = rawHtmlUrl.startsWith("https://") ? rawHtmlUrl : fallbackUrl;
 
       if (!bundle.writable) {
+        pendingAssets = null;
         emit({
           status: "read_only",
           currentVersion,
@@ -447,6 +454,8 @@ export function createBloodhoundUpdater(deps = {}) {
         });
         return getState();
       }
+
+      pendingAssets = assets;
 
       emit({
         status: "available",
@@ -469,6 +478,13 @@ export function createBloodhoundUpdater(deps = {}) {
   }
 
   async function downloadUpdate() {
+    if (
+      state.status === "downloading" ||
+      state.status === "ready" ||
+      state.status === "read_only"
+    ) {
+      return getState();
+    }
     if (!pendingAssets || !state.availableVersion) {
       emit({ status: "error", error: "No update available to download" });
       return getState();
@@ -539,6 +555,10 @@ export function createBloodhoundUpdater(deps = {}) {
     }
     try {
       const pid = getPid();
+      if (!Number.isInteger(pid) || pid <= 1) {
+        emit({ status: "error", error: `Invalid process ID for update swap: ${pid}` });
+        return false;
+      }
       await spawnSwapHelper({
         pid,
         targetApp: currentAppPath,
@@ -557,6 +577,8 @@ export function createBloodhoundUpdater(deps = {}) {
     if (state.availableVersion) {
       prefs.setString(UPDATER_PREFS.SKIPPED_VERSION, state.availableVersion);
     }
+    pendingAssets = null;
+    hasInMemoryCheck = false;
     emit({ status: "idle", availableVersion: "", error: "" });
   }
 
@@ -590,4 +612,13 @@ export function createBloodhoundUpdater(deps = {}) {
     start,
     stop,
   };
+}
+
+let sharedUpdater = null;
+
+export function getSharedBloodhoundUpdater(deps = {}) {
+  if (!sharedUpdater) {
+    sharedUpdater = createBloodhoundUpdater(deps);
+  }
+  return sharedUpdater;
 }

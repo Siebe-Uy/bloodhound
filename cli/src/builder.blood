@@ -458,15 +458,9 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     std.sys.Stdio.eprintln("Installed Bloodhound assets into $app_path.")
 }
 
-pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
-    let root = resolve_root()?
+priv fn package_app_bundle(root: str, app_path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
     let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
     let version = tc.bloodhound_version.trim()
-    let vendor = vendor_dir(root)
-    let release_dist = path_join(vendor, "objdir-release/dist")
-    let artifact_dist = path_join(vendor, "objdir-artifact/dist")
-
-    let app_path = find_app_bundle(release_dist) catch { _ => find_app_bundle(artifact_dist)? }
     let out_dir = path_join(root, "build/dist")
     let staging_dir = path_join(out_dir, "staging")
     let dmg_root = path_join(out_dir, "dmg-root")
@@ -477,12 +471,9 @@ pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys
     std.sys.Fs.make_dir_all(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir.clone(), message: e.kind.message() } }
     std.sys.Fs.make_dir_all(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
 
-    run_inherit("cp", ["-R", app_path, staged_app.clone()], root)?
-
-    let skip_adhoc = std.os.env("BLOODHOUND_SKIP_ADHOC_SIGN") ?? ""
-    if skip_adhoc != "1" {
-        run_inherit("codesign", ["--force", "--deep", "-s", "-", staged_app.clone()], root)?
-    }
+    run_inherit("cp", ["-R", app_path.clone(), staged_app.clone()], root)?
+    run_inherit("codesign", ["--force", "--deep", "-s", "-", staged_app.clone()], root)?
+    run_inherit("codesign", ["--verify", "--deep", "--strict", staged_app.clone()], root)?
 
     let tar_name = "Bloodhound-$version-macos-arm64.tar.gz"
     let dmg_name = "Bloodhound-$version-macos-arm64.dmg"
@@ -505,6 +496,23 @@ pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys
     std.sys.Fs.remove_tree(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir, message: e.kind.message() } }
     std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root, message: e.kind.message() } }
     std.sys.Stdio.eprintln("Packaged release artifacts in $out_dir: $tar_name, $dmg_name, SHA256SUMS.txt")
+}
+
+pub fn cmd_package_mode(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let vendor = vendor_dir(root)
+    let dist_dir = path_join(vendor, "${cli.config.objdir_name(mode)}/dist")
+    let app_path = find_app_bundle(dist_dir)?
+    package_app_bundle(root, app_path)?
+}
+
+pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuilderError } {
+    let root = resolve_root()?
+    let vendor = vendor_dir(root)
+    let release_dist = path_join(vendor, "objdir-release/dist")
+    let artifact_dist = path_join(vendor, "objdir-artifact/dist")
+    let app_path = find_app_bundle(release_dist) catch { _ => find_app_bundle(artifact_dist)? }
+    package_app_bundle(root, app_path)?
 }
 
 pub fn cmd_run() needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {

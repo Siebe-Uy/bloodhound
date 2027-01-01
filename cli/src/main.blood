@@ -10,6 +10,8 @@ pub enum CliCommand {
     BuildDev
     BuildRelease
     Package
+    PackageDev
+    PackageRelease
     Run
     Clean
     Help
@@ -31,7 +33,7 @@ priv fn format_cli_error(err: CliError) -> str {
 }
 
 pub fn help_text() -> str {
-    "bloodhound — Bloodhound browser build and patch CLI\n\nUsage:\n  bloodhound <command>\n\nCommands:\n  fetch           Clone/update vendor/firefox at the commit pinned in toolchain.toml\n  patch apply     Validate and apply ordered patches from patches/series\n  patch export    Export commits ahead of the pinned Firefox commit to patches/\n  patch status    Show status of patches in patches/series\n  build core      Compile build/libbloodhound.dylib and build/bloodhound.h\n  build dev       Build core, apply patches, run artifact ./mach build, install assets\n  build release   Build core, apply patches, run stripped arm64 build, ad-hoc sign app\n  package         Package built Bloodhound.app into .tar.gz, .dmg, and SHA256SUMS.txt\n  run             Launch the built .app with an isolated profile under profiles/dev\n  clean           Remove build/ and vendor/firefox/objdir-* artifacts\n  help, --help    Show this help message\n"
+    "bloodhound — Bloodhound browser build and patch CLI\n\nUsage:\n  bloodhound <command>\n\nCommands:\n  fetch           Clone/update vendor/firefox at the commit pinned in toolchain.toml\n  patch apply     Validate and apply ordered patches from patches/series\n  patch export    Export commits ahead of the pinned Firefox commit to patches/\n  patch status    Show status of patches in patches/series\n  build core      Compile build/libbloodhound.dylib and build/bloodhound.h\n  build dev       Build core, apply patches, run artifact ./mach build, install assets\n  build release   Build core, apply patches, run stripped arm64 build, ad-hoc sign app\n  package         Package built Bloodhound.app (optional: `package dev` or `package release`)\n  run             Launch the built .app with an isolated profile under profiles/dev\n  clean           Remove build/ and vendor/firefox/objdir-* artifacts\n  help, --help    Show this help message\n"
 }
 
 pub fn parse_args(args: Vec<str>) -> CliCommand fails { CliError } {
@@ -66,8 +68,17 @@ pub fn parse_args(args: Vec<str>) -> CliCommand fails { CliError } {
             }
         }
         "package" => {
-            if args.len() != 1 { fail CliError.UnexpectedArgs { command: "package" } }
-            CliCommand.Package
+            if args.len() == 1 {
+                return CliCommand.Package
+            }
+            if args.len() > 2 {
+                fail CliError.UnexpectedArgs { command: "package ${args[1]}" }
+            }
+            match args[1] {
+                "dev" => CliCommand.PackageDev
+                "release" => CliCommand.PackageRelease
+                other => fail CliError.UnknownCommand { text: "package $other" }
+            }
         }
         "run" => {
             if args.len() != 1 { fail CliError.UnexpectedArgs { command: "run" } }
@@ -94,6 +105,8 @@ priv fn dispatch(cmd: CliCommand) needs { std.sys.Fs, std.sys.Process, std.sys.S
         CliCommand.BuildDev => cli.builder.cmd_build_app(cli.config.BuildMode.Artifact)?
         CliCommand.BuildRelease => cli.builder.cmd_build_app(cli.config.BuildMode.Release)?
         CliCommand.Package => cli.builder.cmd_package()?
+        CliCommand.PackageDev => cli.builder.cmd_package_mode(cli.config.BuildMode.Artifact)?
+        CliCommand.PackageRelease => cli.builder.cmd_package_mode(cli.config.BuildMode.Release)?
         CliCommand.Run => cli.builder.cmd_run()?
         CliCommand.Clean => cli.builder.cmd_clean()?
     }
@@ -124,6 +137,8 @@ test "parse CLI commands" {
     assert(parse_args(["build", "dev"])? == CliCommand.BuildDev)
     assert(parse_args(["build", "release"])? == CliCommand.BuildRelease)
     assert(parse_args(["package"])? == CliCommand.Package)
+    assert(parse_args(["package", "dev"])? == CliCommand.PackageDev)
+    assert(parse_args(["package", "release"])? == CliCommand.PackageRelease)
     assert(parse_args(["run"])? == CliCommand.Run)
     assert(parse_args(["clean"])? == CliCommand.Clean)
     assert(parse_args(["--help"])? == CliCommand.Help)

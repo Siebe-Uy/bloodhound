@@ -1507,10 +1507,10 @@ function bootstrapInFirefox() {
         });
         suspender.start();
         try {
-          const { createBloodhoundUpdater } = globalThis.ChromeUtils.importESModule(
+          const { getSharedBloodhoundUpdater } = globalThis.ChromeUtils.importESModule(
             "chrome://bloodhound/content/modules/BloodhoundUpdater.sys.mjs"
           );
-          updater = createBloodhoundUpdater({
+          updater = getSharedBloodhoundUpdater({
             setIntervalFn: (fn, ms) => globalThis.window.setInterval(fn, ms),
             clearIntervalFn: (id) => globalThis.window.clearInterval(id),
           });
@@ -1568,7 +1568,6 @@ function bootstrapInFirefox() {
           stopExtObserver();
           lifecycle.dispose();
           suspender?.stop();
-          updater?.stop();
           updatePill?.destroy();
           controller.destroy();
         },

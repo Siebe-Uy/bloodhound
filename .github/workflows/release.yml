@@ -34,21 +34,27 @@ jobs:
       - name: Validate release tag against toolchain.toml
         id: meta
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_BUILD_MODE: ${{ inputs.build_mode }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
-            BUILD_MODE="${{ inputs.build_mode }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            BUILD_MODE="$INPUT_BUILD_MODE"
           else
-            TAG="${GITHUB_REF_NAME}"
+            TAG="$REF_NAME"
             BUILD_MODE="artifact"
           fi
 
           VERSION=$(sed -nE 's/^bloodhound_version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' toolchain.toml)
+          BLOOD_VERSION=$(sed -nE 's/^blood_version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' toolchain.toml)
           FIREFOX_COMMIT=$(sed -nE 's/^firefox_commit[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' toolchain.toml)
 
-          if [ -z "$VERSION" ] || [ -z "$FIREFOX_COMMIT" ]; then
-            echo "error: failed to parse bloodhound_version or firefox_commit from toolchain.toml" >&2
+          if [ -z "$VERSION" ] || [ -z "$BLOOD_VERSION" ] || [ -z "$FIREFOX_COMMIT" ]; then
+            echo "error: failed to parse bloodhound_version, blood_version, or firefox_commit from toolchain.toml" >&2
             exit 1
           fi
 
@@ -59,6 +65,7 @@ jobs:
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "blood_version=$BLOOD_VERSION" >> "$GITHUB_OUTPUT"
           echo "firefox_commit=$FIREFOX_COMMIT" >> "$GITHUB_OUTPUT"
           echo "build_mode=$BUILD_MODE" >> "$GITHUB_OUTPUT"
 
@@ -72,13 +79,20 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install Blood compiler
+      - name: Install pinned Blood compiler
         shell: bash
+        env:
+          BLOOD_VERSION: ${{ steps.meta.outputs.blood_version }}
         run: |
           set -euo pipefail
-          curl -fsSL https://blood-lang.org/install.sh | sh
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="v${BLOOD_VERSION}" sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/bin/blood" --version
+          ACTUAL=$("$HOME/.blood/bin/blood" --version)
+          echo "$ACTUAL"
+          case "$ACTUAL" in
+            *"$BLOOD_VERSION"*) ;;
+            *) echo "error: expected Blood $BLOOD_VERSION, got: $ACTUAL" >&2; exit 1 ;;
+          esac
 
       - name: Build CLI and run unit tests
         shell: bash
@@ -90,46 +104,56 @@ jobs:
           node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
           sh scripts/test-apply-update.sh
 
-      - name: Cache vendor/firefox checkout
+      - name: Cache clean vendor/firefox source checkout
         uses: actions/cache@v4
         with:
           path: vendor/firefox
-          key: bloodhound-firefox-${{ steps.meta.outputs.firefox_commit }}
+          key: bloodhound-firefox-src-${{ steps.meta.outputs.firefox_commit }}
 
-      - name: Fetch pinned Firefox tree
+      - name: Fetch and reset pinned Firefox tree
         shell: bash
         run: |
           set -euo pipefail
+          if [ -d vendor/firefox/.git ]; then
+            git -C vendor/firefox reset --hard bloodhound-base
+            git -C vendor/firefox clean -fdx
+          fi
           ./build/bloodhound fetch
 
-      - name: Build Bloodhound.app (${{ steps.meta.outputs.build_mode }})
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.meta.outputs.build_mode }}" = "release" ]; then
-            ./build/bloodhound build release
-          else
-            ./build/bloodhound build dev
-          fi
-
-      - name: Package .dmg, .tar.gz, and SHA256SUMS.txt
+      - name: Build and package Bloodhound.app
         shell: bash
         env:
-          BLOODHOUND_SKIP_ADHOC_SIGN: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && '1' || '0' }}
+          BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
         run: |
           set -euo pipefail
-          ./build/bloodhound package
+          if [ "$BUILD_MODE" = "release" ]; then
+            ./build/bloodhound build release
+            ./build/bloodhound package release
+          else
+            ./build/bloodhound build dev
+            ./build/bloodhound package dev
+          fi
           (cd build/dist && shasum -a 256 -c SHA256SUMS.txt)
           ls -lh build/dist
+
+      - name: Clean build objdirs before cache save
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d vendor/firefox/.git ]; then
+            git -C vendor/firefox reset --hard bloodhound-base
+            git -C vendor/firefox clean -fdx
+          fi
 
       - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          VER="${{ steps.meta.outputs.version }}"
           TAR="build/dist/Bloodhound-${VER}-macos-arm64.tar.gz"
           DMG="build/dist/Bloodhound-${VER}-macos-arm64.dmg"
           SUMS="build/dist/SHA256SUMS.txt"
