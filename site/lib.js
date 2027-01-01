@@ -100,12 +100,11 @@ export function detectPlatform(userAgent = '', platform = '') {
     };
   }
   if (/windows|win32|win64/.test(ua)) {
-    const arch = isArm ? 'arm64' : 'x86_64';
     return {
       os: 'windows',
-      arch,
-      label: `Download for Windows (${arch})`,
-      assetKey: isArm ? 'windows-exe-arm64' : 'windows-exe-x64',
+      arch: 'x86_64',
+      label: 'Download for Windows (x86_64)',
+      assetKey: 'windows-exe-x64',
     };
   }
   if (/linux|x11/.test(ua)) {
@@ -186,10 +185,6 @@ export function matchReleaseAssets(releaseJson) {
       assets['linux-deb-x64'] = entry;
     } else if (lower.includes('linux') && lower.includes('x86_64') && lower.endsWith('.tar.gz')) {
       assets['linux-tar-x64'] = entry;
-    } else if (lower.includes('windows') && lower.includes('arm64') && lower.endsWith('-setup.exe')) {
-      assets['windows-exe-arm64'] = entry;
-    } else if (lower.includes('windows') && lower.includes('arm64') && lower.endsWith('.zip')) {
-      assets['windows-zip-arm64'] = entry;
     } else if (lower.includes('windows') && lower.includes('x86_64') && lower.endsWith('-setup.exe')) {
       assets['windows-exe-x64'] = entry;
     } else if (lower.includes('windows') && lower.includes('x86_64') && lower.endsWith('.zip')) {
