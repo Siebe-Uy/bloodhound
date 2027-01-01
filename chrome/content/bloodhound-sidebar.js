@@ -65,12 +65,36 @@ function normalizePopupKey(popupId) {
   return popupId.id || popupId;
 }
 
+export const BLOODHOUND_NEWTAB_URL = "chrome://bloodhound/content/bloodhound-newtab.html";
+
+export function resolveNavigationInput(raw, { getSearchUrl } = {}) {
+  const value = String(raw ?? "").trim();
+  if (!value) {
+    return null;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) {
+    return value;
+  }
+  if (!/\s/.test(value) && (/^localhost(:\d+)?(\/|$)/i.test(value) || value.includes("."))) {
+    return `https://${value}`;
+  }
+  if (typeof getSearchUrl === "function") {
+    const custom = getSearchUrl(value);
+    if (custom) {
+      return custom;
+    }
+  }
+  return `https://www.google.com/search?q=${encodeURIComponent(value)}`;
+}
+
 export function createSidebarController(deps = {}) {
   const getDoc = () => deps.document ?? globalThis.document ?? null;
   const getWin = () => deps.window ?? globalThis.window ?? null;
   const bridge = deps.bridge ?? null;
   const getBoolPref = deps.getBoolPref ?? defaultGetBoolPref;
   const onActivateResult = deps.onActivateResult ?? (() => {});
+  const onOpenUrl = deps.onOpenUrl ?? null;
+  const getSearchUrl = deps.getSearchUrl ?? null;
   const onSwitchWorkspace = deps.onSwitchWorkspace ?? (() => {});
   const onCreateWorkspace = deps.onCreateWorkspace ?? null;
   const onSplitActive = deps.onSplitActive ?? null;
@@ -80,16 +104,17 @@ export function createSidebarController(deps = {}) {
   let revealed = false;
   const openPopups = new Set();
   let quickOpen = false;
+  let quickMode = "switch";
   let results = [];
   let selectedIndex = 0;
   let cleanupFns = [];
 
-  function listen(target, type, fn) {
+  function listen(target, type, fn, options) {
     if (!target?.addEventListener) {
       return;
     }
-    target.addEventListener(type, fn);
-    cleanupFns.push(() => target.removeEventListener?.(type, fn));
+    target.addEventListener(type, fn, options);
+    cleanupFns.push(() => target.removeEventListener?.(type, fn, options));
   }
 
   function el(id) {
@@ -150,7 +175,7 @@ export function createSidebarController(deps = {}) {
     const input = el("bloodhound-quick-switcher-input");
     const query = input?.value ?? "";
     results = bridge?.search?.(query, SEARCH_LIMIT) ?? [];
-    selectedIndex = 0;
+    selectedIndex = quickMode === "newtab" ? -1 : 0;
     renderResults();
   }
 
@@ -199,40 +224,67 @@ export function createSidebarController(deps = {}) {
       syncAttributes();
     },
 
-    openQuickSwitcher() {
+    openQuickSwitcher(nextQuickMode = "switch") {
       const overlay = el("bloodhound-quick-switcher");
       const input = el("bloodhound-quick-switcher-input");
       if (!overlay) {
         return;
       }
       quickOpen = true;
+      quickMode = nextQuickMode === "newtab" ? "newtab" : "switch";
       overlay.hidden = false;
+      overlay.setAttribute?.("data-quick-mode", quickMode);
       if (input) {
         input.value = "";
+        input.setAttribute?.(
+          "placeholder",
+          quickMode === "newtab"
+            ? "Search or enter address..."
+            : "Search tabs and workspaces..."
+        );
         input.focus?.();
       }
       refreshSearch();
     },
 
+    openFloatingSearch() {
+      controller.openQuickSwitcher("newtab");
+    },
+
     closeQuickSwitcher() {
       const overlay = el("bloodhound-quick-switcher");
+      const input = el("bloodhound-quick-switcher-input");
       if (!overlay) {
         return;
       }
       quickOpen = false;
+      quickMode = "switch";
       overlay.hidden = true;
       results = [];
       selectedIndex = 0;
+      if (input) {
+        input.value = "";
+      }
     },
 
     activateSelectedResult() {
-      const item = results[selectedIndex];
-      if (!item) {
+      if (selectedIndex >= 0 && results[selectedIndex]) {
+        const item = results[selectedIndex];
+        controller.closeQuickSwitcher();
+        onActivateResult(item);
+        return item;
+      }
+      if (quickMode === "newtab") {
+        const raw = el("bloodhound-quick-switcher-input")?.value ?? "";
+        const url = resolveNavigationInput(raw, { getSearchUrl });
+        controller.closeQuickSwitcher();
+        if (url && typeof onOpenUrl === "function") {
+          onOpenUrl(url);
+          return { kind: "url", url };
+        }
         return null;
       }
-      controller.closeQuickSwitcher();
-      onActivateResult(item);
-      return item;
+      return null;
     },
 
     renderEssentials(items = []) {
@@ -486,28 +538,76 @@ export function createSidebarController(deps = {}) {
         onSplitActive?.();
       });
 
-      listen(win, "keydown", (evt) => {
-        const key = String(evt.key ?? "").toLowerCase();
-        if (evt.metaKey && !evt.shiftKey && key === "k") {
+      // Intercept Firefox's reserved Cmd+T XUL command so it opens Zen-style floating search.
+      const newTabCmd = el("cmd_newNavigatorTabNoEvent");
+      listen(
+        newTabCmd,
+        "command",
+        (evt) => {
           evt.preventDefault?.();
-          if (quickOpen) {
+          evt.stopImmediatePropagation?.();
+          if (quickOpen && quickMode === "newtab") {
             controller.closeQuickSwitcher();
           } else {
-            controller.openQuickSwitcher();
+            controller.openFloatingSearch();
           }
-          return;
-        }
-        const isKeyS = evt.code === "KeyS" || key === "s";
-        if (evt.metaKey && evt.altKey && !evt.ctrlKey && !evt.shiftKey && isKeyS) {
-          evt.preventDefault?.();
-          if (mode === "compact") {
-            controller.setMode("expanded");
-          } else {
-            controller.setMode("compact");
-            controller.setRevealed(false);
+        },
+        true
+      );
+
+      listen(
+        doc,
+        "pointerdown",
+        (evt) => {
+          if (!quickOpen) {
+            return;
           }
-        }
-      });
+          const overlay = el("bloodhound-quick-switcher");
+          if (overlay && typeof overlay.contains === "function" && !overlay.contains(evt.target)) {
+            controller.closeQuickSwitcher();
+          }
+        },
+        true
+      );
+
+      listen(
+        win,
+        "keydown",
+        (evt) => {
+          const key = String(evt.key ?? "").toLowerCase();
+          const isKeyT = evt.code === "KeyT" || key === "t";
+          if (evt.metaKey && !evt.shiftKey && !evt.altKey && !evt.ctrlKey && isKeyT) {
+            evt.preventDefault?.();
+            evt.stopImmediatePropagation?.();
+            if (quickOpen && quickMode === "newtab") {
+              controller.closeQuickSwitcher();
+            } else {
+              controller.openFloatingSearch();
+            }
+            return;
+          }
+          if (evt.metaKey && !evt.shiftKey && !evt.altKey && !evt.ctrlKey && key === "k") {
+            evt.preventDefault?.();
+            if (quickOpen && quickMode === "switch") {
+              controller.closeQuickSwitcher();
+            } else {
+              controller.openQuickSwitcher("switch");
+            }
+            return;
+          }
+          const isKeyS = evt.code === "KeyS" || key === "s";
+          if (evt.metaKey && evt.altKey && !evt.ctrlKey && !evt.shiftKey && isKeyS) {
+            evt.preventDefault?.();
+            if (mode === "compact") {
+              controller.setMode("expanded");
+            } else {
+              controller.setMode("compact");
+              controller.setRevealed(false);
+            }
+          }
+        },
+        true
+      );
 
       listen(input, "input", () => {
         refreshSearch();
@@ -520,13 +620,14 @@ export function createSidebarController(deps = {}) {
         } else if (evt.key === "ArrowDown") {
           evt.preventDefault?.();
           if (results.length > 0) {
-            selectedIndex = (selectedIndex + 1) % results.length;
+            selectedIndex = selectedIndex < 0 ? 0 : (selectedIndex + 1) % results.length;
             renderResults();
           }
         } else if (evt.key === "ArrowUp") {
           evt.preventDefault?.();
           if (results.length > 0) {
-            selectedIndex = (selectedIndex - 1 + results.length) % results.length;
+            selectedIndex =
+              selectedIndex <= 0 ? results.length - 1 : (selectedIndex - 1) % results.length;
             renderResults();
           }
         } else if (evt.key === "Enter") {
@@ -1042,8 +1143,42 @@ function bootstrapInFirefox() {
         controller.renderWorkspaces(activeId);
       };
 
+      // Point about:newtab to Bloodhound's clean Obsidian Precision new tab page.
+      try {
+        const { AboutNewTab } = globalThis.ChromeUtils.importESModule(
+          "resource:///modules/AboutNewTab.sys.mjs"
+        );
+        if (AboutNewTab && AboutNewTab.newTabURL !== BLOODHOUND_NEWTAB_URL) {
+          AboutNewTab.newTabURL = BLOODHOUND_NEWTAB_URL;
+        }
+      } catch (err) {
+        logBloodhound("warn", `AboutNewTab override skipped: ${err?.message ?? String(err)}`);
+      }
+
       const controller = createSidebarController({
         bridge: BloodhoundBridge,
+        getSearchUrl: (query) => {
+          try {
+            const engine = globalThis.Services?.search?.defaultEngine;
+            return engine?.getSubmission?.(query)?.uri?.spec ?? null;
+          } catch {
+            return null;
+          }
+        },
+        onOpenUrl: (url) => {
+          const created = workspaces.openTabInActiveWorkspace(
+            windowId,
+            url,
+            globalThis.gBrowser,
+            {
+              triggeringPrincipal:
+                globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.(),
+            }
+          );
+          if (created) {
+            renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+          }
+        },
         onSwitchWorkspace: (id) => {
           workspaces.switchWorkspace(windowId, id, globalThis.gBrowser);
           renderSidebarSections(id);

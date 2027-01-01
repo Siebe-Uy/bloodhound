@@ -56,6 +56,9 @@ pref("browser.vpn_promo.enabled", false);
 pref("browser.promo.focus.enabled", false);
 
 // Startup and memory tuning
+pref("browser.startup.homepage", "chrome://bloodhound/content/bloodhound-newtab.html");
+pref("browser.newtabpage.activity-stream.feeds.topsites", false);
+pref("browser.newtabpage.activity-stream.default.sites", "");
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");

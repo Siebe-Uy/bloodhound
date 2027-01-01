@@ -283,6 +283,9 @@
 
 #bloodhound-nav-slot toolbarbutton,
 #bloodhound-extensions-slot toolbarbutton {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
   width: 28px !important;
   height: 28px !important;
   min-width: 28px !important;
@@ -294,6 +297,21 @@
   fill: currentColor !important;
   transition: background var(--bh-duration-fast) var(--bh-ease-out),
               color var(--bh-duration-fast) var(--bh-ease-out);
+}
+
+/* Strip XUL text labels ("Back", "Forward", "Reload", "Extensions") from icon-only toolbar buttons */
+#bloodhound-sidebar toolbarbutton > .toolbarbutton-text,
+#bloodhound-sidebar toolbarbutton > .toolbarbutton-multiline-text,
+#bloodhound-sidebar toolbarbutton > .toolbarbutton-menu-dropmarker {
+  display: none !important;
+}
+
+#bloodhound-nav-slot toolbarbutton > .toolbarbutton-icon,
+#bloodhound-extensions-slot toolbarbutton > .toolbarbutton-icon,
+#bloodhound-nav-slot toolbarbutton > .toolbarbutton-badge-stack,
+#bloodhound-extensions-slot toolbarbutton > .toolbarbutton-badge-stack {
+  margin: 0 !important;
+  padding: 0 !important;
 }
 
 #bloodhound-nav-slot toolbarbutton:hover,

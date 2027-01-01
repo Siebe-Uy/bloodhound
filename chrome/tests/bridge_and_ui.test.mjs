@@ -1130,6 +1130,38 @@ describe("bloodhound-sidebar controller", () => {
     assert.deepEqual(selectedPinned, ["p1"]);
     assert.deepEqual(unpinned, ["p1"]);
 
+    // Cmd+T opens Zen-style floating search bar for URLs and search queries
+    controller.destroy();
+    const openedUrls = [];
+    const floatCtrl = createSidebarController({
+      document: doc,
+      window: win,
+      bridge: { search: () => [] },
+      onActivateResult: (item) => activated.push(item),
+      onOpenUrl: (url) => openedUrls.push(url),
+    });
+    floatCtrl.init();
+    win.dispatchEvent({ type: "keydown", metaKey: true, code: "KeyT", key: "t" });
+    assert.equal(quickSwitcher.hidden, false);
+    assert.equal(quickSwitcher.getAttribute("data-quick-mode"), "newtab");
+    quickInput.value = "github.com/anomalyco/blood";
+    quickInput.dispatchEvent({ type: "input" });
+    quickInput.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.equal(quickSwitcher.hidden, true);
+    assert.deepEqual(openedUrls, ["https://github.com/anomalyco/blood"]);
+
+    // Search query opens default search URL
+    floatCtrl.openFloatingSearch();
+    quickInput.value = "blood programming language";
+    quickInput.dispatchEvent({ type: "input" });
+    quickInput.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.equal(
+      openedUrls[1],
+      "https://www.google.com/search?q=blood%20programming%20language"
+    );
+    floatCtrl.destroy();
+    controller.init();
+
     controller.renderWorkspaces(1);
     assert.equal(workspaceSwitcher.children.length, 2);
     workspaceSwitcher.children[1].dispatchEvent({ type: "click" });

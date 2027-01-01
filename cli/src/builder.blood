@@ -173,6 +173,7 @@ priv fn sync_chrome_sources(root: str, vendor: str) needs { std.sys.Fs } fails {
         "jar.mn",
         "content/bloodhound-sidebar.js",
         "content/bloodhound-sidebar.css",
+        "content/bloodhound-newtab.html",
         "modules/BloodhoundBridge.sys.mjs",
         "modules/BloodhoundWorkspaces.sys.mjs",
         "modules/BloodhoundSplitView.sys.mjs",
