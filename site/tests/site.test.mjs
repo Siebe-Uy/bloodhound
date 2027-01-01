@@ -196,4 +196,57 @@ test('Task 3: site/app.js exists and guards localStorage with try/catch', () => 
   assert.match(src, /try\s*\{[\s\S]*localStorage[\s\S]*\}\s*catch/, 'localStorage access must be guarded by try/catch');
 });
 
+test('Fix pass: detectPlatform returns arch-matched assetKeys and rejects mobile/CrOS UAs', async () => {
+  const { detectPlatform } = await import('../lib.js');
+
+  const linuxArm = detectPlatform('Mozilla/5.0 (X11; Linux aarch64)');
+  assert.equal(linuxArm.assetKey, 'linux-appimage-arm64');
+
+  const winArm = detectPlatform('Mozilla/5.0 (Windows NT 10.0; ARM64)');
+  assert.equal(winArm.assetKey, 'windows-exe-arm64');
+
+  for (const ua of [
+    'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+    'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+    'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36',
+  ]) {
+    const res = detectPlatform(ua);
+    assert.equal(res.os, 'unknown', `expected mobile/CrOS UA to map to unknown: ${ua}`);
+    assert.equal(res.label, 'Download Bloodhound');
+  }
+});
+
+test('Fix pass: matchReleaseAssets resolves linux/windows arm64 assets and rejects non-https URLs', async () => {
+  const { matchReleaseAssets, RELEASES_FALLBACK_URL } = await import('../lib.js');
+
+  const resolved = matchReleaseAssets({
+    tag_name: 'v0.1.0',
+    html_url: 'javascript:alert(1)',
+    assets: [
+      { name: 'Bloodhound-0.1.0-linux-arm64.AppImage', browser_download_url: 'https://example.test/linux-arm64.AppImage', size: 100 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-linux-arm64.deb', browser_download_url: 'https://example.test/linux-arm64.deb', size: 95 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-windows-arm64-setup.exe', browser_download_url: 'https://example.test/win-arm64-setup.exe', size: 101 * 1024 * 1024 },
+      { name: 'Bloodhound-0.1.0-macos-arm64.dmg', browser_download_url: 'http://insecure.test/macos.dmg', size: 100 * 1024 * 1024 },
+    ],
+  });
+
+  assert.equal(resolved.fallbackUrl, RELEASES_FALLBACK_URL, 'non-https html_url must fall back');
+  assert.equal(resolved.assets['linux-appimage-arm64'].url, 'https://example.test/linux-arm64.AppImage');
+  assert.equal(resolved.assets['linux-deb-arm64'].url, 'https://example.test/linux-arm64.deb');
+  assert.equal(resolved.assets['windows-exe-arm64'].url, 'https://example.test/win-arm64-setup.exe');
+  assert.equal(resolved.assets['macos-dmg'], undefined, 'non-https asset URL must be rejected');
+});
+
+test('Fix pass: code-panel ink-stamp uses white text for WCAG AA contrast and Cmd+K supports keyboard nav & visibility', () => {
+  const css = fs.readFileSync(path.join(SITE_DIR, 'styles.css'), 'utf8');
+  assert.match(css, /\.code-panel\s+\.ink-stamp\s*\{[^}]*color:\s*#FFFFFF/i, 'small code-panel ink-stamp must use #FFFFFF text for >=4.5:1 AA contrast');
+
+  const appSrc = fs.readFileSync(path.join(SITE_DIR, 'app.js'), 'utf8');
+  assert.match(appSrc, /scrollIntoView/, 'Cmd+K must ensure preview is scrolled into view when opened');
+  assert.match(appSrc, /role['"]?\s*,\s*['"]option['"]|role="option"/, 'Cmd+K items must expose role="option"');
+  assert.match(appSrc, /ArrowDown/, 'Cmd+K must support ArrowDown/ArrowUp keyboard navigation');
+});
+
+
 

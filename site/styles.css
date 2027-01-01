@@ -1159,6 +1159,14 @@ kbd {
   color: var(--bh-text-primary);
 }
 
+.code-panel .ink-stamp {
+  color: #FFFFFF;
+}
+
+.cmdk-item-btn.is-highlighted {
+  background: var(--bh-bg-elevated);
+}
+
 .c-kw { color: var(--bh-accent); font-weight: 500; }
 .c-str { color: var(--bh-status-ok); }
 .c-note { color: var(--bh-text-tertiary); font-style: italic; }

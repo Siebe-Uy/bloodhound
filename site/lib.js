@@ -81,6 +81,14 @@ export function computeDelta(bloodhoundVal, rivalVal) {
 
 export function detectPlatform(userAgent = '', platform = '') {
   const ua = `${userAgent} ${platform}`.toLowerCase();
+  if (/android|iphone|ipad|ipod|cros/.test(ua)) {
+    return {
+      os: 'unknown',
+      arch: 'x86_64',
+      label: 'Download Bloodhound',
+      assetKey: '',
+    };
+  }
   const isArm = /arm64|aarch64/.test(ua);
 
   if (/macintosh|mac os x|darwin/.test(ua)) {
@@ -97,7 +105,7 @@ export function detectPlatform(userAgent = '', platform = '') {
       os: 'windows',
       arch,
       label: `Download for Windows (${arch})`,
-      assetKey: 'windows-exe-x64',
+      assetKey: isArm ? 'windows-exe-arm64' : 'windows-exe-x64',
     };
   }
   if (/linux|x11/.test(ua)) {
@@ -106,7 +114,7 @@ export function detectPlatform(userAgent = '', platform = '') {
       os: 'linux',
       arch,
       label: `Download for Linux (${arch})`,
-      assetKey: 'linux-appimage-x64',
+      assetKey: isArm ? 'linux-appimage-arm64' : 'linux-appimage-x64',
     };
   }
   return {
@@ -115,6 +123,10 @@ export function detectPlatform(userAgent = '', platform = '') {
     label: 'Download Bloodhound',
     assetKey: '',
   };
+}
+
+function isSafeHttpsUrl(value) {
+  return typeof value === 'string' && value.startsWith('https://');
 }
 
 function formatBytes(bytes) {
@@ -136,7 +148,7 @@ export function matchReleaseAssets(releaseJson) {
   }
 
   const tag = typeof releaseJson.tag_name === 'string' ? releaseJson.tag_name : '';
-  const fallbackUrl = typeof releaseJson.html_url === 'string' && releaseJson.html_url
+  const fallbackUrl = isSafeHttpsUrl(releaseJson.html_url)
     ? releaseJson.html_url
     : RELEASES_FALLBACK_URL;
 
@@ -145,7 +157,7 @@ export function matchReleaseAssets(releaseJson) {
   let checksumsUrl = fallbackUrl;
 
   for (const item of list) {
-    if (!item || typeof item.name !== 'string' || typeof item.browser_download_url !== 'string') {
+    if (!item || typeof item.name !== 'string' || !isSafeHttpsUrl(item.browser_download_url)) {
       continue;
     }
     const name = item.name;
@@ -162,12 +174,22 @@ export function matchReleaseAssets(releaseJson) {
       assets['macos-dmg'] = entry;
     } else if (lower.includes('macos') && lower.endsWith('.tar.gz')) {
       assets['macos-tar'] = entry;
+    } else if (lower.includes('linux') && lower.includes('arm64') && lower.endsWith('.appimage')) {
+      assets['linux-appimage-arm64'] = entry;
+    } else if (lower.includes('linux') && lower.includes('arm64') && lower.endsWith('.deb')) {
+      assets['linux-deb-arm64'] = entry;
+    } else if (lower.includes('linux') && lower.includes('arm64') && lower.endsWith('.tar.gz')) {
+      assets['linux-tar-arm64'] = entry;
     } else if (lower.includes('linux') && lower.includes('x86_64') && lower.endsWith('.appimage')) {
       assets['linux-appimage-x64'] = entry;
     } else if (lower.includes('linux') && lower.includes('x86_64') && lower.endsWith('.deb')) {
       assets['linux-deb-x64'] = entry;
     } else if (lower.includes('linux') && lower.includes('x86_64') && lower.endsWith('.tar.gz')) {
       assets['linux-tar-x64'] = entry;
+    } else if (lower.includes('windows') && lower.includes('arm64') && lower.endsWith('-setup.exe')) {
+      assets['windows-exe-arm64'] = entry;
+    } else if (lower.includes('windows') && lower.includes('arm64') && lower.endsWith('.zip')) {
+      assets['windows-zip-arm64'] = entry;
     } else if (lower.includes('windows') && lower.includes('x86_64') && lower.endsWith('-setup.exe')) {
       assets['windows-exe-x64'] = entry;
     } else if (lower.includes('windows') && lower.includes('x86_64') && lower.endsWith('.zip')) {

@@ -397,6 +397,29 @@ function initPreview() {
   }
 
   // Cmd+K Fuzzy Switcher
+  let cmdkItems = [];
+  let cmdkActiveIndex = 0;
+  let lastFocusedBeforeCmdk = null;
+
+  const activateCmdkItem = (item) => {
+    if (!item) return;
+    activeWsKey = item.wsKey;
+    item.tab.suspended = false;
+    activeTabId = item.tab.id;
+    closeCmdk();
+    renderPreview();
+  };
+
+  const syncCmdkHighlight = () => {
+    if (!cmdkResults) return;
+    const optionBtns = Array.from(cmdkResults.querySelectorAll('[role="option"]'));
+    optionBtns.forEach((btn, idx) => {
+      const selected = idx === cmdkActiveIndex;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.classList.toggle('is-highlighted', selected);
+    });
+  };
+
   const renderCmdk = (query) => {
     if (!cmdkResults) return;
     const items = [];
@@ -411,39 +434,42 @@ function initPreview() {
       }
     }
     items.sort((a, b) => b.score - a.score);
+    cmdkItems = items;
+    cmdkActiveIndex = 0;
     cmdkResults.innerHTML = '';
 
     if (items.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'cmdk-empty';
+      empty.setAttribute('role', 'presentation');
       empty.textContent = 'No matching tabs or workspaces';
       cmdkResults.appendChild(empty);
       return;
     }
 
-    for (const item of items) {
+    items.forEach((item, idx) => {
       const li = document.createElement('li');
+      li.setAttribute('role', 'presentation');
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cmdk-item-btn';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', String(idx === 0));
+      if (idx === 0) btn.classList.add('is-highlighted');
       btn.innerHTML = `
         <span>${item.tab.title}</span>
         <span class="cmdk-item-sub">${item.wsName}${item.tab.suspended ? ' · suspended' : ''}</span>
       `;
-      btn.addEventListener('click', () => {
-        activeWsKey = item.wsKey;
-        item.tab.suspended = false;
-        activeTabId = item.tab.id;
-        closeCmdk();
-        renderPreview();
-      });
+      btn.addEventListener('click', () => activateCmdkItem(item));
       li.appendChild(btn);
       cmdkResults.appendChild(li);
-    }
+    });
   };
 
   const openCmdk = () => {
     if (!modalEl) return;
+    lastFocusedBeforeCmdk = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    root.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
     modalEl.hidden = false;
     if (cmdkInput) {
       cmdkInput.value = '';
@@ -455,6 +481,8 @@ function initPreview() {
   const closeCmdk = () => {
     if (!modalEl) return;
     modalEl.hidden = true;
+    lastFocusedBeforeCmdk?.focus?.();
+    lastFocusedBeforeCmdk = null;
   };
 
   document.querySelectorAll('[data-cmdk-open]').forEach((el) => {
@@ -466,6 +494,21 @@ function initPreview() {
   });
   cmdkInput?.addEventListener('input', (e) => {
     renderCmdk(e.target.value);
+  });
+  cmdkInput?.addEventListener('keydown', (e) => {
+    if (cmdkItems.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      cmdkActiveIndex = (cmdkActiveIndex + 1) % cmdkItems.length;
+      syncCmdkHighlight();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      cmdkActiveIndex = (cmdkActiveIndex - 1 + cmdkItems.length) % cmdkItems.length;
+      syncCmdkHighlight();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      activateCmdkItem(cmdkItems[cmdkActiveIndex]);
+    }
   });
 
   document.addEventListener('keydown', (e) => {
