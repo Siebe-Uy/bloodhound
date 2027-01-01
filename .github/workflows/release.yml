@@ -85,7 +85,7 @@ jobs:
       matrix:
         include:
           - id: macos-arm64
-            runner: macos-14
+            runner: macos-15
             os: macos
             arch: arm64
             experimental: false
@@ -176,13 +176,14 @@ jobs:
           BLOOD_VERSION: ${{ needs.validate.outputs.blood_version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $env:BLOOD_VERSION = "v$env:BLOOD_VERSION"
-          irm https://blood-lang.org/install.ps1 | iex
-          $bloodBin = Join-Path $env:USERPROFILE ".blood\bin"
+          $installer = Join-Path $env:TEMP "blood-install.ps1"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://blood-lang.org/install.ps1" -OutFile $installer
+          & $installer -Version "$env:BLOOD_VERSION" -NoPathUpdate -SkipDoctor
+          $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
           echo $bloodBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           $actual = & (Join-Path $bloodBin "blood.exe") --version
           Write-Host $actual
-          if ($actual -notlike "*$($env:BLOOD_VERSION.TrimStart('v'))*") {
+          if ($actual -notlike "*$($env:BLOOD_VERSION)*") {
             throw "Expected Blood $env:BLOOD_VERSION, got: $actual"
           }
 
