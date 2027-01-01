@@ -485,12 +485,6 @@ test("resolvePlatformInfo and selectReleaseAssets support macOS, Linux (.tar.gz 
     format: "zip",
     appImagePath: "",
   });
-  assert.deepEqual(resolvePlatformInfo({ os: "WINNT", abi: "aarch64-msvc" }), {
-    os: "windows",
-    arch: "arm64",
-    format: "zip",
-    appImagePath: "",
-  });
 
   const multiRelease = {
     tag_name: "v0.2.0",
@@ -500,7 +494,6 @@ test("resolvePlatformInfo and selectReleaseAssets support macOS, Linux (.tar.gz 
       { name: "Bloodhound-0.2.0-linux-x86_64.tar.gz", browser_download_url: "https://example.com/lin-x64.tar.gz" },
       { name: "Bloodhound-0.2.0-linux-arm64.AppImage", browser_download_url: "https://example.com/lin-arm.AppImage" },
       { name: "Bloodhound-0.2.0-windows-x86_64.zip", browser_download_url: "https://example.com/win-x64.zip" },
-      { name: "Bloodhound-0.2.0-windows-arm64.zip", browser_download_url: "https://example.com/win-arm.zip" },
       { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/SHA256SUMS.txt" },
     ],
   };
@@ -516,10 +509,6 @@ test("resolvePlatformInfo and selectReleaseAssets support macOS, Linux (.tar.gz 
   assert.equal(
     selectReleaseAssets(multiRelease, "0.2.0", { os: "windows", arch: "x86_64", format: "zip" })?.archiveName,
     "Bloodhound-0.2.0-windows-x86_64.zip"
-  );
-  assert.equal(
-    selectReleaseAssets(multiRelease, "0.2.0", { os: "windows", arch: "arm64", format: "zip" })?.archiveName,
-    "Bloodhound-0.2.0-windows-arm64.zip"
   );
 });
 

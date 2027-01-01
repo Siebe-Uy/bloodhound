@@ -343,18 +343,16 @@ test "parse toolchain.toml and reject missing keys or placeholders" {
     assert(bad_tmpl.is_err())
 }
 
-test "platform target triple, shared lib filename, and platform tag cover all 5 targets" {
+test "platform target triple, shared lib filename, and platform tag cover all 4 targets" {
     let mac = HostPlatform { os: HostOs.MacOs, arch: HostArch.Arm64 }
     let lin_x64 = HostPlatform { os: HostOs.Linux, arch: HostArch.X86_64 }
     let lin_arm = HostPlatform { os: HostOs.Linux, arch: HostArch.Arm64 }
     let win_x64 = HostPlatform { os: HostOs.Windows, arch: HostArch.X86_64 }
-    let win_arm = HostPlatform { os: HostOs.Windows, arch: HostArch.Arm64 }
 
     assert(target_triple(mac) == "aarch64-apple-darwin")
     assert(target_triple(lin_x64) == "x86_64-unknown-linux-gnu")
     assert(target_triple(lin_arm) == "aarch64-unknown-linux-gnu")
     assert(target_triple(win_x64) == "x86_64-pc-windows-msvc")
-    assert(target_triple(win_arm) == "aarch64-pc-windows-msvc")
 
     assert(shared_lib_filename(HostOs.MacOs) == "libbloodhound.dylib")
     assert(shared_lib_filename(HostOs.Linux) == "libbloodhound.so")
@@ -364,6 +362,5 @@ test "platform target triple, shared lib filename, and platform tag cover all 5 
     assert(platform_tag(lin_x64) == "linux-x86_64")
     assert(platform_tag(lin_arm) == "linux-arm64")
     assert(platform_tag(win_x64) == "windows-x86_64")
-    assert(platform_tag(win_arm) == "windows-arm64")
     assert(ps_escape_single("C:\\Users\\O'Brien\\App") == "C:\\Users\\O''Brien\\App")
 }

@@ -203,7 +203,8 @@ test('Fix pass: detectPlatform returns arch-matched assetKeys and rejects mobile
   assert.equal(linuxArm.assetKey, 'linux-appimage-arm64');
 
   const winArm = detectPlatform('Mozilla/5.0 (Windows NT 10.0; ARM64)');
-  assert.equal(winArm.assetKey, 'windows-exe-arm64');
+  assert.equal(winArm.arch, 'x86_64');
+  assert.equal(winArm.assetKey, 'windows-exe-x64');
 
   for (const ua of [
     'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36',
@@ -217,7 +218,7 @@ test('Fix pass: detectPlatform returns arch-matched assetKeys and rejects mobile
   }
 });
 
-test('Fix pass: matchReleaseAssets resolves linux/windows arm64 assets and rejects non-https URLs', async () => {
+test('Fix pass: matchReleaseAssets resolves linux arm64 assets and rejects non-https URLs', async () => {
   const { matchReleaseAssets, RELEASES_FALLBACK_URL } = await import('../lib.js');
 
   const resolved = matchReleaseAssets({
@@ -226,7 +227,6 @@ test('Fix pass: matchReleaseAssets resolves linux/windows arm64 assets and rejec
     assets: [
       { name: 'Bloodhound-0.1.0-linux-arm64.AppImage', browser_download_url: 'https://example.test/linux-arm64.AppImage', size: 100 * 1024 * 1024 },
       { name: 'Bloodhound-0.1.0-linux-arm64.deb', browser_download_url: 'https://example.test/linux-arm64.deb', size: 95 * 1024 * 1024 },
-      { name: 'Bloodhound-0.1.0-windows-arm64-setup.exe', browser_download_url: 'https://example.test/win-arm64-setup.exe', size: 101 * 1024 * 1024 },
       { name: 'Bloodhound-0.1.0-macos-arm64.dmg', browser_download_url: 'http://insecure.test/macos.dmg', size: 100 * 1024 * 1024 },
     ],
   });
@@ -234,7 +234,6 @@ test('Fix pass: matchReleaseAssets resolves linux/windows arm64 assets and rejec
   assert.equal(resolved.fallbackUrl, RELEASES_FALLBACK_URL, 'non-https html_url must fall back');
   assert.equal(resolved.assets['linux-appimage-arm64'].url, 'https://example.test/linux-arm64.AppImage');
   assert.equal(resolved.assets['linux-deb-arm64'].url, 'https://example.test/linux-arm64.deb');
-  assert.equal(resolved.assets['windows-exe-arm64'].url, 'https://example.test/win-arm64-setup.exe');
   assert.equal(resolved.assets['macos-dmg'], undefined, 'non-https asset URL must be rejected');
 });
 

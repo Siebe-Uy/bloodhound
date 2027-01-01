@@ -52,7 +52,7 @@ Bloodhound combines **100% native Firefox WebExtensions compatibility** with a *
 ### Supported Platforms & Release Formats
 - **macOS (`arm64`):** `.dmg` (drag-to-Applications) and `.tar.gz` (in-app self-update)
 - **Linux (`x86_64`, `arm64`):** `.tar.gz` (portable + self-update), `.AppImage` (in-place self-update), and `.deb`
-- **Windows (`x86_64`, `arm64`):** per-user `-setup.exe` NSIS installer and portable `.zip` (in-app self-update)
+- **Windows (`x86_64`):** per-user `-setup.exe` NSIS installer and portable `.zip` (in-app self-update)
 
 ## Quick Start
 

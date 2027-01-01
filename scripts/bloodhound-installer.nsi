@@ -1,4 +1,4 @@
-; Per-user NSIS installer for Bloodhound Browser (Windows x86_64 / arm64)
+; Per-user NSIS installer for Bloodhound Browser (Windows x86_64)
 ; Installs to %LOCALAPPDATA%\Programs\Bloodhound (no UAC required, enables in-app self-updates).
 
 !include "LogicLib.nsh"
