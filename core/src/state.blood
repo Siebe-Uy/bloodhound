@@ -6,10 +6,12 @@ pub struct CoreState {
     pub essentials: Vec<core.model.Essential>
     pub splits: Vec<core.model.SplitGroup>
     pub active_workspaces: Vec<core.model.WindowWorkspace>
+    pub folders: Vec<core.model.Folder>
     pub default_workspace_id: u64
     priv next_workspace_id: u64
     priv next_essential_id: u64
     priv next_split_id: u64
+    priv next_folder_id: u64
 }
 
 pub fn CoreState.new() -> CoreState {
@@ -28,10 +30,12 @@ pub fn CoreState.new() -> CoreState {
         essentials: [],
         splits: [],
         active_workspaces: [],
+        folders: [],
         default_workspace_id: core.model.DEFAULT_WORKSPACE_ID,
         next_workspace_id: core.model.DEFAULT_WORKSPACE_ID + 1,
         next_essential_id: 1,
         next_split_id: 1,
+        next_folder_id: 1,
     }
 }
 
@@ -45,6 +49,8 @@ pub fn CoreState.from_snapshot(
     next_workspace_id: u64,
     next_essential_id: u64,
     next_split_id: u64,
+    move folders: Vec<core.model.Folder>,
+    next_folder_id: u64,
 ) -> CoreState {
     CoreState {
         workspaces,
@@ -52,10 +58,12 @@ pub fn CoreState.from_snapshot(
         essentials,
         splits,
         active_workspaces,
+        folders,
         default_workspace_id,
         next_workspace_id,
         next_essential_id,
         next_split_id,
+        next_folder_id,
     }
 }
 
@@ -69,6 +77,10 @@ pub fn CoreState.next_essential_id(s: CoreState) -> u64 {
 
 pub fn CoreState.next_split_id(s: CoreState) -> u64 {
     s.next_split_id
+}
+
+pub fn CoreState.next_folder_id(s: CoreState) -> u64 {
+    s.next_folder_id
 }
 
 pub fn CoreState.create_workspace(
@@ -106,9 +118,20 @@ pub fn CoreState.delete_workspace(
         s.default_workspace_id = s.workspaces[0].id
     }
     let fallback_id = s.default_workspace_id
+    let i = s.folders.len()
+    loop {
+        if i == 0 {
+            break
+        }
+        i -= 1
+        if s.folders[i].workspace_id == id {
+            let _ = s.folders.try_remove(i)
+        }
+    }
     for tab in mut s.tabs {
         if tab.workspace_id == id {
             tab.workspace_id = fallback_id
+            tab.folder_id = 0
         }
     }
     for split in mut s.splits {
@@ -179,6 +202,9 @@ pub fn CoreState.reconcile_restored_tab(
                 is_essential = tab.flags.essential
                 tab.window_id = window_id
                 tab.workspace_id = target_ws
+                if old_workspace_id != target_ws {
+                    tab.folder_id = 0
+                }
                 tab.title = title.clone()
                 tab.url = url.clone()
                 tab.last_active_ms = now_ms
@@ -313,6 +339,93 @@ pub fn CoreState.pin_tab(
     for tab in mut s.tabs {
         if tab.key == key {
             tab.flags.pinned = pinned
+        }
+    }
+}
+
+pub fn CoreState.create_folder(
+    mut s: CoreState,
+    workspace_id: u64,
+    name: str,
+) -> u64 fails { core.model.StateError } {
+    if find_workspace_index(s.workspaces, workspace_id).is_none() {
+        fail .NotFound
+    }
+    let id = s.next_folder_id
+    s.next_folder_id += 1
+    s.folders.push(core.model.Folder {
+        id,
+        workspace_id,
+        name: name.clone(),
+        collapsed: false,
+    })
+    id
+}
+
+pub fn CoreState.rename_folder(
+    mut s: CoreState,
+    folder_id: u64,
+    name: str,
+) fails { core.model.StateError } {
+    if find_folder_index(s.folders, folder_id).is_none() {
+        fail .NotFound
+    }
+    for folder in mut s.folders {
+        if folder.id == folder_id {
+            folder.name = name.clone()
+        }
+    }
+}
+
+pub fn CoreState.set_folder_collapsed(
+    mut s: CoreState,
+    folder_id: u64,
+    collapsed: bool,
+) fails { core.model.StateError } {
+    if find_folder_index(s.folders, folder_id).is_none() {
+        fail .NotFound
+    }
+    for folder in mut s.folders {
+        if folder.id == folder_id {
+            folder.collapsed = collapsed
+        }
+    }
+}
+
+pub fn CoreState.delete_folder(
+    mut s: CoreState,
+    folder_id: u64,
+) fails { core.model.StateError } {
+    let .Some(idx) = find_folder_index(s.folders, folder_id) else {
+        fail .NotFound
+    }
+    let _ = s.folders.try_remove(idx)
+    for tab in mut s.tabs {
+        if tab.folder_id == folder_id {
+            tab.folder_id = 0
+        }
+    }
+}
+
+pub fn CoreState.set_tab_folder(
+    mut s: CoreState,
+    tab_key: str,
+    folder_id: u64,
+) fails { core.model.StateError } {
+    let .Some(tab_idx) = find_tab_index(s.tabs, tab_key) else {
+        fail .NotFound
+    }
+    if folder_id != 0 {
+        let .Some(folder_idx) = find_folder_index(s.folders, folder_id) else {
+            fail .NotFound
+        }
+        if s.folders[folder_idx].workspace_id != s.tabs[tab_idx].workspace_id {
+            fail .NotFound
+        }
+    }
+    for tab in mut s.tabs {
+        if tab.key == tab_key {
+            tab.folder_id = folder_id
         }
     }
 }
@@ -546,6 +659,15 @@ priv fn find_split_index(splits: Vec<core.model.SplitGroup>, id: u64) -> Option<
     .None
 }
 
+priv fn find_folder_index(folders: Vec<core.model.Folder>, id: u64) -> Option<u64> {
+    for i in 0..folders.len() {
+        if folders[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
 priv fn find_key_index(keys: Vec<str>, target: str) -> Option<u64> {
     for i in 0..keys.len() {
         if keys[i] == target {
@@ -568,6 +690,9 @@ priv fn set_tab_essential_flag(mut tabs: Vec<core.model.TabEntry>, key: str, val
     for tab in mut tabs {
         if tab.key == key {
             tab.flags.essential = value
+            if value {
+                tab.folder_id = 0
+            }
         }
     }
 }
@@ -1020,6 +1145,114 @@ test "core state satisfies storable bound" {
     let raw = std.hot.box_new(move state)
     std.hot.box_drop<CoreState>(raw)
     assert true
+}
+
+test "folder lifecycle create rename collapse delete preserves tabs" {
+    let state = CoreState.new()
+    let ws = state.default_workspace_id
+    assert state.next_folder_id() == 1
+    assert (try state.register_tab(1, ws, "t1", "Tab 1", "https://1.example", 10)).is_ok()
+    assert state.tabs[0].folder_id == 0
+
+    let .Ok(fid) = (try state.create_folder(ws, "Reading")) else {
+        assert false
+        return
+    }
+    assert fid == 1
+    assert state.next_folder_id() == 2
+    assert state.folders.len() == 1
+    assert state.folders[0].id == fid
+    assert state.folders[0].workspace_id == ws
+    assert state.folders[0].name == "Reading"
+    assert !state.folders[0].collapsed
+
+    assert is_state_error(try state.create_folder(999, "Missing WS"), .NotFound)
+
+    assert (try state.set_tab_folder("t1", fid)).is_ok()
+    assert state.tabs[0].folder_id == fid
+
+    assert (try state.rename_folder(fid, "Research")).is_ok()
+    assert state.folders[0].name == "Research"
+    assert is_state_error(try state.rename_folder(999, "Nope"), .NotFound)
+
+    assert (try state.set_folder_collapsed(fid, true)).is_ok()
+    assert state.folders[0].collapsed
+    assert (try state.set_folder_collapsed(fid, false)).is_ok()
+    assert !state.folders[0].collapsed
+    assert is_state_error(try state.set_folder_collapsed(999, true), .NotFound)
+
+    assert (try state.delete_folder(fid)).is_ok()
+    assert state.folders.len() == 0
+    assert state.tabs.len() == 1
+    assert state.tabs[0].key == "t1"
+    assert state.tabs[0].folder_id == 0
+    assert is_state_error(try state.delete_folder(fid), .NotFound)
+}
+
+test "set_tab_folder rejects cross-workspace folder and workspace delete clears folders" {
+    let state = CoreState.new()
+    let ws1 = state.default_workspace_id
+    let ws2 = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    assert (try state.register_tab(1, ws1, "t1", "Personal Tab", "https://p.example", 10)).is_ok()
+    assert (try state.register_tab(1, ws2, "t2", "Work Tab", "https://w.example", 11)).is_ok()
+
+    let .Ok(f1) = (try state.create_folder(ws1, "Personal Folder")) else {
+        assert false
+        return
+    }
+    let .Ok(f2) = (try state.create_folder(ws2, "Work Folder")) else {
+        assert false
+        return
+    }
+
+    assert is_state_error(try state.set_tab_folder("t1", f2), .NotFound)
+    assert is_state_error(try state.set_tab_folder("missing", f1), .NotFound)
+    assert is_state_error(try state.set_tab_folder("t1", 999), .NotFound)
+
+    assert (try state.set_tab_folder("t1", f1)).is_ok()
+    assert (try state.set_tab_folder("t2", f2)).is_ok()
+    assert state.tabs[0].folder_id == f1
+    assert state.tabs[1].folder_id == f2
+
+    assert (try state.delete_workspace(ws2)).is_ok()
+    assert state.folders.len() == 1
+    assert state.folders[0].id == f1
+    assert state.tabs[0].folder_id == f1
+    assert state.tabs[1].workspace_id == ws1
+    assert state.tabs[1].folder_id == 0
+}
+
+test "moving tab workspace or marking essential clears folder_id" {
+    let state = CoreState.new()
+    let ws1 = state.default_workspace_id
+    let ws2 = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    assert (try state.register_tab(1, ws1, "t1", "One", "https://1.example", 10)).is_ok()
+    assert (try state.register_tab(1, ws1, "t2", "Two", "https://2.example", 11)).is_ok()
+
+    let .Ok(f1) = (try state.create_folder(ws1, "Docs")) else {
+        assert false
+        return
+    }
+    assert (try state.set_tab_folder("t1", f1)).is_ok()
+    assert (try state.set_tab_folder("t2", f1)).is_ok()
+    assert state.tabs[0].folder_id == f1
+    assert state.tabs[1].folder_id == f1
+
+    // Reconciling within same workspace preserves folder_id
+    let _ = state.reconcile_restored_tab(1, "t1", .Some(ws1), .Some(0), "One Updated", "https://1.example", 12)
+    assert state.tabs[0].folder_id == f1
+
+    // Moving t1 to another workspace clears folder_id
+    let _ = state.reconcile_restored_tab(1, "t1", .Some(ws2), .Some(2), "One Work", "https://1.example", 13)
+    assert state.tabs[0].workspace_id == ws2
+    assert state.tabs[0].folder_id == 0
+
+    // Marking t2 essential clears folder_id
+    let _ = state.add_essential("t2", "Two", "https://2.example", 0)
+    assert state.tabs[1].flags.essential
+    assert state.tabs[1].folder_id == 0
 }
 
 priv fn is_state_error<T>(res: Result<T, core.model.StateError>, expected: core.model.StateError) -> bool {

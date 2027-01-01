@@ -206,6 +206,8 @@ test "suspends idle tabs past normal threshold ordered oldest-first" {
         2,
         1,
         1,
+        [],
+        1,
     )
     let cfg = SuspenderConfig {}
     let got = provide { MockProbe(0, 0) } {
@@ -244,6 +246,8 @@ test "tightens idle cutoff under warn and critical pressure" {
         1,
         2,
         1,
+        1,
+        [],
         1,
     )
     let cfg = SuspenderConfig {}
@@ -342,6 +346,8 @@ test "never suspends protected tabs even under critical pressure" {
         2,
         2,
         2,
+        [],
+        1,
     )
     let cfg = SuspenderConfig {}
     let got = provide { MockProbe(2, cfg.rss_soft_limit_bytes + 1) } {
@@ -386,6 +392,8 @@ test "skips already-discarded tabs" {
         2,
         1,
         1,
+        [],
+        1,
     )
     let cfg = SuspenderConfig {}
     let got = provide { MockProbe(0, 0) } {
@@ -419,6 +427,8 @@ test "tightens idle cutoff when rss exceeds soft limit" {
         2,
         1,
         1,
+        [],
+        1,
     )
     let at_limit = provide { MockProbe(0, cfg.rss_soft_limit_bytes) } {
         select_discard_candidates(state_10m, cfg, now_ms)
@@ -451,6 +461,8 @@ test "tightens idle cutoff when rss exceeds soft limit" {
         1,
         2,
         1,
+        1,
+        [],
         1,
     )
     let warn_at_limit = provide { MockProbe(1, cfg.rss_soft_limit_bytes) } {
@@ -513,6 +525,8 @@ test "split view protects only active workspace and falls back to default" {
         3,
         1,
         3,
+        [],
+        1,
     )
     let cfg = SuspenderConfig {}
     let got = provide { MockProbe(2, 0) } {
@@ -552,6 +566,8 @@ test "skips sole remaining live tab and future timestamps" {
         2,
         1,
         1,
+        [],
+        1,
     )
     let cfg = SuspenderConfig {}
     let sole_live = provide { MockProbe(2, 0) } {
@@ -582,6 +598,8 @@ test "skips sole remaining live tab and future timestamps" {
         1,
         2,
         1,
+        1,
+        [],
         1,
     )
     let skewed = provide { MockProbe(2, 0) } {
@@ -619,6 +637,8 @@ test "keeps newest tab alive when all tabs in window are idle and unprotected" {
         1,
         2,
         1,
+        1,
+        [],
         1,
     )
     let cfg = SuspenderConfig {}

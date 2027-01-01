@@ -236,6 +236,8 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         next_workspace_id,
         next_essential_id,
         next_split_id,
+        [],
+        1,
     )
 }
 

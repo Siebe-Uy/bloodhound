@@ -32,6 +32,15 @@ pub struct TabEntry {
     pub url: str
     pub last_active_ms: u64
     pub flags: TabFlags
+    pub folder_id: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct Folder {
+    pub id: u64
+    pub workspace_id: u64
+    pub name: str
+    pub collapsed: bool
 }
 
 @derive(Eq, Show)
