@@ -119,7 +119,7 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
     let next_essential_id = read_u64_le(mut r)?
     let next_split_id = read_u64_le(mut r)?
 
-    let ws_count = read_count(mut r)?
+    let ws_count = read_count(mut r, 24)?
     let workspaces: Vec<core.model.Workspace> = Vec.with_capacity<core.model.Workspace>(ws_count)
     for _ in 0..ws_count {
         let id = read_u64_le(mut r)?
@@ -136,7 +136,7 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         })
     }
 
-    let tab_count = read_count(mut r)?
+    let tab_count = read_count(mut r, 37)?
     let tabs: Vec<core.model.TabEntry> = Vec.with_capacity<core.model.TabEntry>(tab_count)
     for _ in 0..tab_count {
         let key = read_str(mut r)?
@@ -158,7 +158,7 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         })
     }
 
-    let ess_count = read_count(mut r)?
+    let ess_count = read_count(mut r, 24)?
     let essentials: Vec<core.model.Essential> = Vec.with_capacity<core.model.Essential>(ess_count)
     for _ in 0..ess_count {
         let id = read_u64_le(mut r)?
@@ -175,18 +175,18 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         })
     }
 
-    let split_count = read_count(mut r)?
+    let split_count = read_count(mut r, 32)?
     let splits: Vec<core.model.SplitGroup> = Vec.with_capacity<core.model.SplitGroup>(split_count)
     for _ in 0..split_count {
         let id = read_u64_le(mut r)?
         let window_id = read_u64_le(mut r)?
         let workspace_id = read_u64_le(mut r)?
-        let key_count = read_count(mut r)?
+        let key_count = read_count(mut r, 4)?
         let tab_keys: Vec<str> = Vec.with_capacity<str>(key_count)
         for _ in 0..key_count {
             tab_keys.push(read_str(mut r)?)
         }
-        let ratio_count = read_count(mut r)?
+        let ratio_count = read_count(mut r, 8)?
         let ratios: Vec<f64> = Vec.with_capacity<f64>(ratio_count)
         for _ in 0..ratio_count {
             ratios.push(std.f64.from_bits(read_u64_le(mut r)?))
@@ -200,7 +200,7 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
         })
     }
 
-    let active_count = read_count(mut r)?
+    let active_count = read_count(mut r, 16)?
     let active_workspaces: Vec<core.model.WindowWorkspace> =
         Vec.with_capacity<core.model.WindowWorkspace>(active_count)
     for _ in 0..active_count {
@@ -215,6 +215,16 @@ pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
     if !r.is_empty() {
         fail .ChecksumMismatch
     }
+
+    validate_decoded_state(
+        workspaces,
+        essentials,
+        splits,
+        default_workspace_id,
+        next_workspace_id,
+        next_essential_id,
+        next_split_id,
+    )?
 
     core.state.CoreState.from_snapshot(
         move workspaces,
@@ -358,12 +368,63 @@ priv fn read_take(mut r: std.bytes.Reader, len: u64) -> [u8] fails { CodecError 
     slice
 }
 
-priv fn read_count(mut r: std.bytes.Reader) -> u64 fails { CodecError } {
+priv fn read_count(mut r: std.bytes.Reader, min_elem_bytes: u64) -> u64 fails { CodecError } {
     let count = read_u32_le(mut r)?.to_u64()
-    if count > r.remaining() {
+    if count > r.remaining() / min_elem_bytes {
         fail .Truncated
     }
     count
+}
+
+priv fn validate_decoded_state(
+    workspaces: Vec<core.model.Workspace>,
+    essentials: Vec<core.model.Essential>,
+    splits: Vec<core.model.SplitGroup>,
+    default_workspace_id: u64,
+    next_workspace_id: u64,
+    next_essential_id: u64,
+    next_split_id: u64,
+) fails { CodecError } {
+    if workspaces.is_empty() {
+        fail .ChecksumMismatch
+    }
+    if next_workspace_id < 1 || next_essential_id < 1 || next_split_id < 1 {
+        fail .ChecksumMismatch
+    }
+    let has_default = false
+    for ws in workspaces {
+        if ws.id == default_workspace_id {
+            has_default = true
+        }
+        if ws.id >= next_workspace_id {
+            fail .ChecksumMismatch
+        }
+    }
+    if !has_default {
+        fail .ChecksumMismatch
+    }
+    for ess in essentials {
+        if ess.id >= next_essential_id {
+            fail .ChecksumMismatch
+        }
+    }
+    for split in splits {
+        if split.id >= next_split_id {
+            fail .ChecksumMismatch
+        }
+        let pane_count = split.tab_keys.len()
+        if pane_count != split.ratios.len() {
+            fail .ChecksumMismatch
+        }
+        if pane_count < 2 || pane_count > core.model.MAX_SPLIT_PANES {
+            fail .ChecksumMismatch
+        }
+        for ratio in split.ratios {
+            if !std.f64.is_finite(ratio) || ratio <= 0.0 {
+                fail .ChecksumMismatch
+            }
+        }
+    }
 }
 
 priv fn read_str(mut r: std.bytes.Reader) -> str fails { CodecError } {
@@ -485,15 +546,15 @@ test "corrupt, truncated, and future-version snapshots fail safely" {
 
     // Valid CRC32 with invalid UTF-8 string -> .ChecksumMismatch
     let bad_utf8 = std.bytes.Bytes.new()
-    bad_utf8.push_u64_le(1)
-    bad_utf8.push_u64_le(2)
-    bad_utf8.push_u64_le(1)
-    bad_utf8.push_u64_le(1)
+    push_counters(mut bad_utf8, 1, 2, 1, 1)
     bad_utf8.push_u32_le(1)
     bad_utf8.push_u64_le(1)
     bad_utf8.push_u32_le(2)
     bad_utf8.push_byte(0xFF)
     bad_utf8.push_byte(0xFE)
+    write_str(mut bad_utf8, "")
+    write_str(mut bad_utf8, "")
+    bad_utf8.push_u32_le(0)
     assert is_codec_error(try decode_state(write_frame(bad_utf8)), .ChecksumMismatch)
 
     // Valid CRC32 with reserved TabFlags bit set -> .ChecksumMismatch
@@ -515,6 +576,201 @@ test "corrupt, truncated, and future-version snapshots fail safely" {
 
     // Standard IEEE CRC32 check vector
     assert crc32(std.bytes.of_str("123456789")) == 0xCBF43926
+}
+
+test "read_count rejects payloads exceeding remaining divided by min element size" {
+    // 2 workspaces claimed, only 24 bytes left (enough for 1) -> .Truncated
+    let over_ws = std.bytes.Bytes.new()
+    push_counters(mut over_ws, 1, 2, 1, 1)
+    over_ws.push_u32_le(2)
+    push_zeroes(mut over_ws, 24)
+    assert is_codec_error(try decode_state(write_frame(over_ws)), .Truncated)
+
+    // 1 workspace claimed, only 23 bytes left -> .Truncated
+    let short_ws = std.bytes.Bytes.new()
+    push_counters(mut short_ws, 1, 2, 1, 1)
+    short_ws.push_u32_le(1)
+    push_zeroes(mut short_ws, 23)
+    assert is_codec_error(try decode_state(write_frame(short_ws)), .Truncated)
+
+    // 2 ratios claimed inside split, only 8 bytes left -> .Truncated
+    let over_ratios = std.bytes.Bytes.new()
+    push_counters(mut over_ratios, 1, 2, 1, 2)
+    over_ratios.push_u32_le(1)
+    push_workspace(mut over_ratios, 1)
+    over_ratios.push_u32_le(0)
+    over_ratios.push_u32_le(0)
+    over_ratios.push_u32_le(1)
+    over_ratios.push_u64_le(1)
+    over_ratios.push_u64_le(1)
+    over_ratios.push_u64_le(1)
+    over_ratios.push_u32_le(0)
+    over_ratios.push_u32_le(2)
+    push_zeroes(mut over_ratios, 8)
+    assert is_codec_error(try decode_state(write_frame(over_ratios)), .Truncated)
+
+    // 2 active_workspaces claimed, only 16 bytes left -> .Truncated
+    let over_active = std.bytes.Bytes.new()
+    push_counters(mut over_active, 1, 2, 1, 1)
+    over_active.push_u32_le(1)
+    push_workspace(mut over_active, 1)
+    over_active.push_u32_le(0)
+    over_active.push_u32_le(0)
+    over_active.push_u32_le(0)
+    over_active.push_u32_le(2)
+    push_zeroes(mut over_active, 16)
+    assert is_codec_error(try decode_state(write_frame(over_active)), .Truncated)
+}
+
+test "decode_state rejects valid-CRC snapshots with broken invariants" {
+    // Empty workspaces
+    let empty_ws = std.bytes.Bytes.new()
+    push_counters(mut empty_ws, 1, 2, 1, 1)
+    empty_ws.push_u32_le(0)
+    empty_ws.push_u32_le(0)
+    empty_ws.push_u32_le(0)
+    empty_ws.push_u32_le(0)
+    empty_ws.push_u32_le(0)
+    assert is_codec_error(try decode_state(write_frame(empty_ws)), .ChecksumMismatch)
+
+    // default_workspace_id not present in workspaces
+    let missing_default = std.bytes.Bytes.new()
+    push_counters(mut missing_default, 99, 100, 1, 1)
+    missing_default.push_u32_le(1)
+    push_workspace(mut missing_default, 1)
+    missing_default.push_u32_le(0)
+    missing_default.push_u32_le(0)
+    missing_default.push_u32_le(0)
+    missing_default.push_u32_le(0)
+    assert is_codec_error(try decode_state(write_frame(missing_default)), .ChecksumMismatch)
+
+    // next_workspace_id <= existing workspace id
+    let bad_next_ws = std.bytes.Bytes.new()
+    push_counters(mut bad_next_ws, 1, 1, 1, 1)
+    bad_next_ws.push_u32_le(1)
+    push_workspace(mut bad_next_ws, 1)
+    bad_next_ws.push_u32_le(0)
+    bad_next_ws.push_u32_le(0)
+    bad_next_ws.push_u32_le(0)
+    bad_next_ws.push_u32_le(0)
+    assert is_codec_error(try decode_state(write_frame(bad_next_ws)), .ChecksumMismatch)
+
+    // next_essential_id == 0 and next_essential_id <= existing essential id
+    let zero_next_ess = std.bytes.Bytes.new()
+    push_counters(mut zero_next_ess, 1, 2, 0, 1)
+    zero_next_ess.push_u32_le(1)
+    push_workspace(mut zero_next_ess, 1)
+    zero_next_ess.push_u32_le(0)
+    zero_next_ess.push_u32_le(0)
+    zero_next_ess.push_u32_le(0)
+    zero_next_ess.push_u32_le(0)
+    assert is_codec_error(try decode_state(write_frame(zero_next_ess)), .ChecksumMismatch)
+
+    let bad_next_ess = std.bytes.Bytes.new()
+    push_counters(mut bad_next_ess, 1, 2, 5, 1)
+    bad_next_ess.push_u32_le(1)
+    push_workspace(mut bad_next_ess, 1)
+    bad_next_ess.push_u32_le(0)
+    bad_next_ess.push_u32_le(1)
+    bad_next_ess.push_u64_le(5)
+    write_str(mut bad_next_ess, "e1")
+    write_str(mut bad_next_ess, "E")
+    write_str(mut bad_next_ess, "https://example.com")
+    bad_next_ess.push_u32_le(0)
+    bad_next_ess.push_u32_le(0)
+    bad_next_ess.push_u32_le(0)
+    assert is_codec_error(try decode_state(write_frame(bad_next_ess)), .ChecksumMismatch)
+
+    // Split mismatches, pane bounds, non-finite/non-positive ratios, and next_split_id
+    assert is_codec_error(
+        try decode_state(write_frame(build_split_payload(1, 2, ["a", "b"], [0.5]))),
+        .ChecksumMismatch,
+    )
+    assert is_codec_error(
+        try decode_state(write_frame(build_split_payload(1, 2, ["a"], [1.0]))),
+        .ChecksumMismatch,
+    )
+    assert is_codec_error(
+        try decode_state(
+            write_frame(build_split_payload(1, 2, ["a", "b", "c", "d", "e"], [0.2, 0.2, 0.2, 0.2, 0.2])),
+        ),
+        .ChecksumMismatch,
+    )
+    assert is_codec_error(
+        try decode_state(write_frame(build_split_payload(1, 2, ["a", "b"], [std.f64.NAN, 0.5]))),
+        .ChecksumMismatch,
+    )
+    assert is_codec_error(
+        try decode_state(write_frame(build_split_payload(1, 2, ["a", "b"], [0.0, 1.0]))),
+        .ChecksumMismatch,
+    )
+    assert is_codec_error(
+        try decode_state(write_frame(build_split_payload(1, 2, ["a", "b"], [-0.5, 1.5]))),
+        .ChecksumMismatch,
+    )
+    assert is_codec_error(
+        try decode_state(write_frame(build_split_payload(2, 2, ["a", "b"], [0.5, 0.5]))),
+        .ChecksumMismatch,
+    )
+    assert is_codec_error(
+        try decode_state(write_frame(build_split_payload(1, 0, ["a", "b"], [0.5, 0.5]))),
+        .ChecksumMismatch,
+    )
+}
+
+priv fn push_counters(
+    mut out: std.bytes.Bytes,
+    default_ws: u64,
+    next_ws: u64,
+    next_ess: u64,
+    next_split: u64,
+) {
+    out.push_u64_le(default_ws)
+    out.push_u64_le(next_ws)
+    out.push_u64_le(next_ess)
+    out.push_u64_le(next_split)
+}
+
+priv fn push_workspace(mut out: std.bytes.Bytes, id: u64) {
+    out.push_u64_le(id)
+    write_str(mut out, "Personal")
+    write_str(mut out, "")
+    write_str(mut out, "")
+    out.push_u32_le(0)
+}
+
+priv fn push_zeroes(mut out: std.bytes.Bytes, count: u64) {
+    for _ in 0..count {
+        out.push_byte(0)
+    }
+}
+
+priv fn build_split_payload(
+    split_id: u64,
+    next_split_id: u64,
+    tab_keys: Vec<str>,
+    ratios: Vec<f64>,
+) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    push_counters(mut out, 1, 2, 1, next_split_id)
+    out.push_u32_le(1)
+    push_workspace(mut out, 1)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(1)
+    out.push_u64_le(split_id)
+    out.push_u64_le(1)
+    out.push_u64_le(1)
+    out.push_u32_le(tab_keys.len().to_u32())
+    for key in tab_keys {
+        write_str(mut out, key)
+    }
+    out.push_u32_le(ratios.len().to_u32())
+    for ratio in ratios {
+        out.push_u64_le(std.f64.to_bits(ratio))
+    }
+    out.push_u32_le(0)
+    out
 }
 
 priv fn build_sample_state() -> core.state.CoreState {
