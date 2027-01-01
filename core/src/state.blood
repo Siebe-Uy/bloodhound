@@ -35,6 +35,42 @@ pub fn CoreState.new() -> CoreState {
     }
 }
 
+pub fn CoreState.from_snapshot(
+    move workspaces: Vec<core.model.Workspace>,
+    move tabs: Vec<core.model.TabEntry>,
+    move essentials: Vec<core.model.Essential>,
+    move splits: Vec<core.model.SplitGroup>,
+    move active_workspaces: Vec<core.model.WindowWorkspace>,
+    default_workspace_id: u64,
+    next_workspace_id: u64,
+    next_essential_id: u64,
+    next_split_id: u64,
+) -> CoreState {
+    CoreState {
+        workspaces,
+        tabs,
+        essentials,
+        splits,
+        active_workspaces,
+        default_workspace_id,
+        next_workspace_id,
+        next_essential_id,
+        next_split_id,
+    }
+}
+
+pub fn CoreState.next_workspace_id(s: CoreState) -> u64 {
+    s.next_workspace_id
+}
+
+pub fn CoreState.next_essential_id(s: CoreState) -> u64 {
+    s.next_essential_id
+}
+
+pub fn CoreState.next_split_id(s: CoreState) -> u64 {
+    s.next_split_id
+}
+
 pub fn CoreState.create_workspace(
     mut s: CoreState,
     name: str,

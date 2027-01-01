@@ -1,0 +1,604 @@
+namespace core.codec
+
+pub const MAGIC: [u8; 4] = [0x42, 0x48, 0x4E, 0x44]
+pub const SCHEMA_VERSION: u16 = 1
+
+priv const HEADER_LEN: u64 = 14
+priv const CRC32_POLY: u32 = 0xEDB88320
+
+priv const FLAG_PINNED: u8 = 0x01
+priv const FLAG_ESSENTIAL: u8 = 0x02
+priv const FLAG_AUDIBLE: u8 = 0x04
+priv const FLAG_ACTIVE: u8 = 0x08
+priv const FLAG_EXEMPT: u8 = 0x10
+priv const FLAG_DISCARDED: u8 = 0x20
+priv const FLAG_RESERVED_MASK: u8 = 0xC0
+
+@derive(Eq, Show)
+pub enum CodecError {
+    BadMagic
+    UnsupportedVersion(u16)
+    ChecksumMismatch
+    Truncated
+    Io(std.sys.IoError)
+}
+
+pub fn encode_state(state: core.state.CoreState) -> std.bytes.Bytes {
+    let payload = std.bytes.Bytes.new()
+    payload.push_u64_le(state.default_workspace_id)
+    payload.push_u64_le(state.next_workspace_id())
+    payload.push_u64_le(state.next_essential_id())
+    payload.push_u64_le(state.next_split_id())
+
+    payload.push_u32_le(state.workspaces.len().to_u32())
+    for ws in state.workspaces {
+        payload.push_u64_le(ws.id)
+        write_str(mut payload, ws.name)
+        write_str(mut payload, ws.icon)
+        write_str(mut payload, ws.color)
+        payload.push_u32_le(ws.user_context_id)
+    }
+
+    payload.push_u32_le(state.tabs.len().to_u32())
+    for tab in state.tabs {
+        write_str(mut payload, tab.key)
+        payload.push_u64_le(tab.window_id)
+        payload.push_u64_le(tab.workspace_id)
+        write_str(mut payload, tab.title)
+        write_str(mut payload, tab.url)
+        payload.push_u64_le(tab.last_active_ms)
+        payload.push_byte(pack_tab_flags(tab.flags))
+    }
+
+    payload.push_u32_le(state.essentials.len().to_u32())
+    for essential in state.essentials {
+        payload.push_u64_le(essential.id)
+        write_str(mut payload, essential.key)
+        write_str(mut payload, essential.title)
+        write_str(mut payload, essential.url)
+        payload.push_u32_le(essential.user_context_id)
+    }
+
+    payload.push_u32_le(state.splits.len().to_u32())
+    for split in state.splits {
+        payload.push_u64_le(split.id)
+        payload.push_u64_le(split.window_id)
+        payload.push_u64_le(split.workspace_id)
+        payload.push_u32_le(split.tab_keys.len().to_u32())
+        for key in split.tab_keys {
+            write_str(mut payload, key)
+        }
+        payload.push_u32_le(split.ratios.len().to_u32())
+        for ratio in split.ratios {
+            payload.push_u64_le(std.f64.to_bits(ratio))
+        }
+    }
+
+    payload.push_u32_le(state.active_workspaces.len().to_u32())
+    for active in state.active_workspaces {
+        payload.push_u64_le(active.window_id)
+        payload.push_u64_le(active.workspace_id)
+    }
+
+    write_frame(payload)
+}
+
+pub fn decode_state(data: [u8]) -> core.state.CoreState fails { CodecError } {
+    if data.len() < HEADER_LEN {
+        fail .Truncated
+    }
+    let header = std.bytes.Reader.new(data)
+    let m0 = read_u8(mut header)?
+    let m1 = read_u8(mut header)?
+    let m2 = read_u8(mut header)?
+    let m3 = read_u8(mut header)?
+    if m0 != MAGIC[0] || m1 != MAGIC[1] || m2 != MAGIC[2] || m3 != MAGIC[3] {
+        fail .BadMagic
+    }
+    let version = read_u16_le(mut header)?
+    if version != SCHEMA_VERSION {
+        fail .UnsupportedVersion(version)
+    }
+    let payload_len = read_u32_le(mut header)?.to_u64()
+    let expected_crc = read_u32_le(mut header)?
+    let available = header.remaining()
+    if available < payload_len {
+        fail .Truncated
+    }
+    if available != payload_len {
+        fail .ChecksumMismatch
+    }
+    let payload = read_take(mut header, payload_len)?
+    if crc32(payload) != expected_crc {
+        fail .ChecksumMismatch
+    }
+
+    let r = std.bytes.Reader.new(payload)
+    let default_workspace_id = read_u64_le(mut r)?
+    let next_workspace_id = read_u64_le(mut r)?
+    let next_essential_id = read_u64_le(mut r)?
+    let next_split_id = read_u64_le(mut r)?
+
+    let ws_count = read_count(mut r)?
+    let workspaces: Vec<core.model.Workspace> = Vec.with_capacity<core.model.Workspace>(ws_count)
+    for _ in 0..ws_count {
+        let id = read_u64_le(mut r)?
+        let name = read_str(mut r)?
+        let icon = read_str(mut r)?
+        let color = read_str(mut r)?
+        let user_context_id = read_u32_le(mut r)?
+        workspaces.push(core.model.Workspace {
+            id,
+            name,
+            icon,
+            color,
+            user_context_id,
+        })
+    }
+
+    let tab_count = read_count(mut r)?
+    let tabs: Vec<core.model.TabEntry> = Vec.with_capacity<core.model.TabEntry>(tab_count)
+    for _ in 0..tab_count {
+        let key = read_str(mut r)?
+        let window_id = read_u64_le(mut r)?
+        let workspace_id = read_u64_le(mut r)?
+        let title = read_str(mut r)?
+        let url = read_str(mut r)?
+        let last_active_ms = read_u64_le(mut r)?
+        let flag_bits = read_u8(mut r)?
+        let flags = unpack_tab_flags(flag_bits)?
+        tabs.push(core.model.TabEntry {
+            key,
+            window_id,
+            workspace_id,
+            title,
+            url,
+            last_active_ms,
+            flags,
+        })
+    }
+
+    let ess_count = read_count(mut r)?
+    let essentials: Vec<core.model.Essential> = Vec.with_capacity<core.model.Essential>(ess_count)
+    for _ in 0..ess_count {
+        let id = read_u64_le(mut r)?
+        let key = read_str(mut r)?
+        let title = read_str(mut r)?
+        let url = read_str(mut r)?
+        let user_context_id = read_u32_le(mut r)?
+        essentials.push(core.model.Essential {
+            id,
+            key,
+            title,
+            url,
+            user_context_id,
+        })
+    }
+
+    let split_count = read_count(mut r)?
+    let splits: Vec<core.model.SplitGroup> = Vec.with_capacity<core.model.SplitGroup>(split_count)
+    for _ in 0..split_count {
+        let id = read_u64_le(mut r)?
+        let window_id = read_u64_le(mut r)?
+        let workspace_id = read_u64_le(mut r)?
+        let key_count = read_count(mut r)?
+        let tab_keys: Vec<str> = Vec.with_capacity<str>(key_count)
+        for _ in 0..key_count {
+            tab_keys.push(read_str(mut r)?)
+        }
+        let ratio_count = read_count(mut r)?
+        let ratios: Vec<f64> = Vec.with_capacity<f64>(ratio_count)
+        for _ in 0..ratio_count {
+            ratios.push(std.f64.from_bits(read_u64_le(mut r)?))
+        }
+        splits.push(core.model.SplitGroup {
+            id,
+            window_id,
+            workspace_id,
+            tab_keys,
+            ratios,
+        })
+    }
+
+    let active_count = read_count(mut r)?
+    let active_workspaces: Vec<core.model.WindowWorkspace> =
+        Vec.with_capacity<core.model.WindowWorkspace>(active_count)
+    for _ in 0..active_count {
+        let window_id = read_u64_le(mut r)?
+        let workspace_id = read_u64_le(mut r)?
+        active_workspaces.push(core.model.WindowWorkspace {
+            window_id,
+            workspace_id,
+        })
+    }
+
+    if !r.is_empty() {
+        fail .ChecksumMismatch
+    }
+
+    core.state.CoreState.from_snapshot(
+        move workspaces,
+        move tabs,
+        move essentials,
+        move splits,
+        move active_workspaces,
+        default_workspace_id,
+        next_workspace_id,
+        next_essential_id,
+        next_split_id,
+    )
+}
+
+pub fn save_atomic(path: str, state: core.state.CoreState) needs { std.sys.Fs } fails { CodecError } {
+    let encoded = encode_state(state)
+    let tmp_path = "${path}.tmp"
+    let fd = std.sys.Fs.open(tmp_path, .Truncate) catch {
+        err => fail .Io(err)
+    }
+    let write_res = try {
+        std.sys.Fs.write_all(fd, encoded)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    match write_res {
+        .Ok(_) => {
+            std.sys.Fs.close(move fd) catch {
+                err => fail cleanup_tmp_and_keep(tmp_path, move err)
+            }
+        }
+        .Err(err) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail cleanup_tmp_and_keep(tmp_path, move err)
+        }
+    }
+    std.sys.Fs.rename(tmp_path, path) catch {
+        err => fail cleanup_tmp_and_keep(tmp_path, move err)
+    }
+}
+
+pub fn load_snapshot(path: str) -> core.state.CoreState needs { std.sys.Fs } fails { CodecError } {
+    let data = std.sys.Fs.read(path) catch {
+        err => fail .Io(err)
+    }
+    decode_state(data)?
+}
+
+priv fn cleanup_tmp_and_keep(
+    tmp_path: str,
+    move primary: std.sys.IoError,
+) -> CodecError needs { std.sys.Fs } {
+    // Matches std.sys.AtomicFile.abort: preserve the primary I/O error on cleanup.
+    let _ = try std.sys.Fs.remove(tmp_path)
+    .Io(primary)
+}
+
+priv fn write_frame(payload: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(HEADER_LEN + payload.len())
+    out.push_bytes(MAGIC)
+    out.push_u16_le(SCHEMA_VERSION)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_u32_le(crc32(payload))
+    out.push_bytes(payload)
+    out
+}
+
+priv fn write_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+priv fn pack_tab_flags(flags: core.model.TabFlags) -> u8 {
+    let bits: u8 = 0
+    if flags.pinned {
+        bits = bits | FLAG_PINNED
+    }
+    if flags.essential {
+        bits = bits | FLAG_ESSENTIAL
+    }
+    if flags.audible {
+        bits = bits | FLAG_AUDIBLE
+    }
+    if flags.active {
+        bits = bits | FLAG_ACTIVE
+    }
+    if flags.exempt {
+        bits = bits | FLAG_EXEMPT
+    }
+    if flags.discarded {
+        bits = bits | FLAG_DISCARDED
+    }
+    bits
+}
+
+priv fn unpack_tab_flags(bits: u8) -> core.model.TabFlags fails { CodecError } {
+    if (bits & FLAG_RESERVED_MASK) != 0 {
+        fail .ChecksumMismatch
+    }
+    core.model.TabFlags {
+        pinned: (bits & FLAG_PINNED) != 0,
+        essential: (bits & FLAG_ESSENTIAL) != 0,
+        audible: (bits & FLAG_AUDIBLE) != 0,
+        active: (bits & FLAG_ACTIVE) != 0,
+        exempt: (bits & FLAG_EXEMPT) != 0,
+        discarded: (bits & FLAG_DISCARDED) != 0,
+    }
+}
+
+priv fn read_u8(mut r: std.bytes.Reader) -> u8 fails { CodecError } {
+    let .Some(v) = r.u8() else {
+        fail .Truncated
+    }
+    v
+}
+
+priv fn read_u16_le(mut r: std.bytes.Reader) -> u16 fails { CodecError } {
+    let .Some(v) = r.u16_le() else {
+        fail .Truncated
+    }
+    v
+}
+
+priv fn read_u32_le(mut r: std.bytes.Reader) -> u32 fails { CodecError } {
+    let .Some(v) = r.u32_le() else {
+        fail .Truncated
+    }
+    v
+}
+
+priv fn read_u64_le(mut r: std.bytes.Reader) -> u64 fails { CodecError } {
+    let .Some(v) = r.u64_le() else {
+        fail .Truncated
+    }
+    v
+}
+
+priv fn read_take(mut r: std.bytes.Reader, len: u64) -> [u8] fails { CodecError } {
+    let .Some(slice) = r.take(len) else {
+        fail .Truncated
+    }
+    slice
+}
+
+priv fn read_count(mut r: std.bytes.Reader) -> u64 fails { CodecError } {
+    let count = read_u32_le(mut r)?.to_u64()
+    if count > r.remaining() {
+        fail .Truncated
+    }
+    count
+}
+
+priv fn read_str(mut r: std.bytes.Reader) -> str fails { CodecError } {
+    let len = read_u32_le(mut r)?.to_u64()
+    let raw = read_take(mut r, len)?
+    std.text.from_utf8_slice(raw) catch {
+        std.Malformed { .. } => fail .ChecksumMismatch
+    }
+}
+
+priv fn crc32(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFFFFFF
+    for b in data {
+        crc = crc ^ b.to_u32()
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ CRC32_POLY
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+test "encode and decode full CoreState round-trip" {
+    let state = build_sample_state()
+    let encoded = encode_state(state)
+    let encoded_view = encoded.view_of()
+
+    assert encoded_view.len() >= HEADER_LEN
+    assert encoded_view[0] == MAGIC[0]
+    assert encoded_view[1] == MAGIC[1]
+    assert encoded_view[2] == MAGIC[2]
+    assert encoded_view[3] == MAGIC[3]
+    assert SCHEMA_VERSION == 1
+
+    let decoded = decode_state(encoded)?
+    assert_state_eq(decoded, state)
+
+    let next_ws = decoded.create_workspace("Extra", "globe", "purple", 9)
+    assert next_ws == state.next_workspace_id()
+    let next_ess = decoded.add_essential("ess-new", "New", "https://new.example.com", 0)
+    assert next_ess == state.next_essential_id()
+}
+
+test "save_atomic and load_snapshot via MemFs" {
+    provide { std.sys.MemFs } {
+        let state = build_sample_state()
+        let path = "bloodhound-state.bin"
+        let tmp_path = "bloodhound-state.bin.tmp"
+
+        save_atomic(path, state)?
+        assert std.sys.Fs.exists(path)?
+        assert !std.sys.Fs.exists(tmp_path)?
+
+        let loaded = load_snapshot(path)?
+        assert_state_eq(loaded, state)
+
+        let updated = build_sample_state()
+        let _ = updated.create_workspace("Play", "star", "green", 5)
+        save_atomic(path, updated)?
+        assert std.sys.Fs.exists(path)?
+        assert !std.sys.Fs.exists(tmp_path)?
+
+        let reloaded = load_snapshot(path)?
+        assert_state_eq(reloaded, updated)
+
+        let missing = try load_snapshot("does-not-exist.bin")
+        match missing {
+            .Err(.Io(_)) => assert true
+            .Err(_) => assert false
+            .Ok(_) => assert false
+        }
+    }
+}
+
+test "corrupt, truncated, and future-version snapshots fail safely" {
+    let state = build_sample_state()
+    let base = encode_state(state)
+
+    // (a) bad magic bytes -> .BadMagic
+    let bad_magic = base.view_of().to_vec()
+    bad_magic[0] = 0x00
+    assert is_codec_error(try decode_state(bad_magic), .BadMagic)
+
+    // (b) schema version 99 -> .UnsupportedVersion(99)
+    let future_ver = base.view_of().to_vec()
+    future_ver[4] = 99
+    future_ver[5] = 0
+    assert is_codec_error(try decode_state(future_ver), .UnsupportedVersion(99))
+
+    // (c) flipped payload byte -> .ChecksumMismatch
+    let bad_crc = base.view_of().to_vec()
+    let last_idx = bad_crc.len() - 1
+    bad_crc[last_idx] = bad_crc[last_idx] ^ 0x01
+    assert is_codec_error(try decode_state(bad_crc), .ChecksumMismatch)
+
+    // (d) truncated buffers -> .Truncated
+    let empty: Vec<u8> = []
+    assert is_codec_error(try decode_state(empty), .Truncated)
+    assert is_codec_error(try decode_state(base.view_range(0, 3)), .Truncated)
+    assert is_codec_error(try decode_state(base.view_range(0, 13)), .Truncated)
+    assert is_codec_error(try decode_state(base.view_range(0, base.len() - 1)), .Truncated)
+
+    // trailing byte -> .ChecksumMismatch
+    let trailing = base.view_of().to_vec()
+    trailing.push(0xAA)
+    assert is_codec_error(try decode_state(trailing), .ChecksumMismatch)
+
+    // Valid CRC32 with huge workspace count -> .Truncated (no oversized alloc)
+    let huge_count = std.bytes.Bytes.new()
+    huge_count.push_u64_le(1)
+    huge_count.push_u64_le(2)
+    huge_count.push_u64_le(1)
+    huge_count.push_u64_le(1)
+    huge_count.push_u32_le(0xFFFFFFFF)
+    assert is_codec_error(try decode_state(write_frame(huge_count)), .Truncated)
+
+    // Valid CRC32 with invalid UTF-8 string -> .ChecksumMismatch
+    let bad_utf8 = std.bytes.Bytes.new()
+    bad_utf8.push_u64_le(1)
+    bad_utf8.push_u64_le(2)
+    bad_utf8.push_u64_le(1)
+    bad_utf8.push_u64_le(1)
+    bad_utf8.push_u32_le(1)
+    bad_utf8.push_u64_le(1)
+    bad_utf8.push_u32_le(2)
+    bad_utf8.push_byte(0xFF)
+    bad_utf8.push_byte(0xFE)
+    assert is_codec_error(try decode_state(write_frame(bad_utf8)), .ChecksumMismatch)
+
+    // Valid CRC32 with reserved TabFlags bit set -> .ChecksumMismatch
+    let bad_flags = std.bytes.Bytes.new()
+    bad_flags.push_u64_le(1)
+    bad_flags.push_u64_le(2)
+    bad_flags.push_u64_le(1)
+    bad_flags.push_u64_le(1)
+    bad_flags.push_u32_le(0)
+    bad_flags.push_u32_le(1)
+    write_str(mut bad_flags, "t1")
+    bad_flags.push_u64_le(1)
+    bad_flags.push_u64_le(1)
+    write_str(mut bad_flags, "T")
+    write_str(mut bad_flags, "https://example.com")
+    bad_flags.push_u64_le(10)
+    bad_flags.push_byte(0x80)
+    assert is_codec_error(try decode_state(write_frame(bad_flags)), .ChecksumMismatch)
+
+    // Standard IEEE CRC32 check vector
+    assert crc32(std.bytes.of_str("123456789")) == 0xCBF43926
+}
+
+priv fn build_sample_state() -> core.state.CoreState {
+    let state = core.state.CoreState.new()
+    let ws1 = state.default_workspace_id
+    let ws2 = state.create_workspace("Work", "briefcase", "blue", 2)
+
+    assert (try state.register_tab(1, ws1, "tab-1", "Café Home", "https://example.com/cafe", 1000)).is_ok()
+    assert (try state.register_tab(1, ws1, "tab-2", "Docs", "https://example.com/docs", 2000)).is_ok()
+    assert (try state.register_tab(1, ws1, "tab-3", "Mail", "https://mail.example.com", 3000)).is_ok()
+
+    assert (try state.pin_tab("tab-1", true)).is_ok()
+    for tab in mut state.tabs {
+        if tab.key == "tab-1" {
+            tab.flags.audible = true
+            tab.flags.active = true
+        }
+        if tab.key == "tab-2" {
+            tab.flags.exempt = true
+            tab.flags.discarded = true
+        }
+    }
+
+    let _ = state.add_essential("tab-3", "Mail", "https://mail.example.com", 0)
+    let _ = state.add_essential("ess-ext", "Chat", "https://chat.example.com", 2)
+
+    let split_res = try state.create_split(1, ws1, ["tab-1", "tab-2", "tab-3"])
+    let .Ok(split_id) = split_res else {
+        assert false
+        return state
+    }
+    assert (try state.resize_split(split_id, [0.2, 0.3, 0.5])).is_ok()
+    assert (try state.switch_workspace(1, ws2)).is_ok()
+    assert (try state.switch_workspace(2, ws1)).is_ok()
+    state
+}
+
+priv fn assert_state_eq(got: core.state.CoreState, want: core.state.CoreState) {
+    assert got.default_workspace_id == want.default_workspace_id
+    assert got.next_workspace_id() == want.next_workspace_id()
+    assert got.next_essential_id() == want.next_essential_id()
+    assert got.next_split_id() == want.next_split_id()
+
+    assert got.workspaces.len() == want.workspaces.len()
+    for i in 0..want.workspaces.len() {
+        assert got.workspaces[i] == want.workspaces[i]
+    }
+
+    assert got.tabs.len() == want.tabs.len()
+    for i in 0..want.tabs.len() {
+        assert got.tabs[i] == want.tabs[i]
+    }
+
+    assert got.essentials.len() == want.essentials.len()
+    for i in 0..want.essentials.len() {
+        assert got.essentials[i] == want.essentials[i]
+    }
+
+    assert got.splits.len() == want.splits.len()
+    for i in 0..want.splits.len() {
+        let gs = got.splits[i]
+        let ws = want.splits[i]
+        assert gs.id == ws.id
+        assert gs.window_id == ws.window_id
+        assert gs.workspace_id == ws.workspace_id
+        assert gs.tab_keys.len() == ws.tab_keys.len()
+        for j in 0..ws.tab_keys.len() {
+            assert gs.tab_keys[j] == ws.tab_keys[j]
+        }
+        assert gs.ratios.len() == ws.ratios.len()
+        for j in 0..ws.ratios.len() {
+            assert std.f64.to_bits(gs.ratios[j]) == std.f64.to_bits(ws.ratios[j])
+        }
+    }
+
+    assert got.active_workspaces.len() == want.active_workspaces.len()
+    for i in 0..want.active_workspaces.len() {
+        assert got.active_workspaces[i] == want.active_workspaces[i]
+    }
+}
+
+priv fn is_codec_error<T>(res: Result<T, CodecError>, expected: CodecError) -> bool {
+    match res {
+        .Err(err) => err == expected
+        .Ok(_) => false
+    }
+}
