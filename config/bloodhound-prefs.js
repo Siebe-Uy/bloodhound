@@ -12,6 +12,14 @@ pref("bloodhound.suspender.warnIdleMs", 300000);
 pref("bloodhound.suspender.criticalIdleMs", 60000);
 pref("bloodhound.suspender.pollIntervalMs", 30000);
 
+// Bloodhound GitHub Releases self-updater (stock Firefox updater remains disabled)
+pref("bloodhound.updater.enabled", true);
+pref("bloodhound.updater.repo", "Siebe-Uy/bloodhound");
+pref("bloodhound.updater.checkIntervalMs", 43200000);
+pref("bloodhound.updater.etag", "");
+pref("bloodhound.updater.lastCheckMs", "0");
+pref("bloodhound.updater.skippedVersion", "");
+
 // Container support (required for container-backed workspaces)
 pref("privacy.userContext.enabled", true);
 pref("privacy.userContext.ui.enabled", true);

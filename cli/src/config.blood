@@ -41,6 +41,7 @@ pub fn format_config_error(err: ConfigError) -> str {
 
 @derive(Eq, Show)
 pub struct ToolchainConfig {
+    pub bloodhound_version: str
     pub blood_version: str
     pub blood_commit: str
     pub firefox_branch: str
@@ -61,11 +62,13 @@ priv fn strip_toml_quotes(raw: str, line_no: u64) -> str fails { ConfigError } {
 }
 
 pub fn parse_toolchain_toml(src: str) -> ToolchainConfig fails { ConfigError } {
+    let bloodhound_version = ""
     let blood_version = ""
     let blood_commit = ""
     let firefox_branch = ""
     let firefox_commit = ""
     let firefox_tarball_sha256 = ""
+    let has_bloodhound_version = false
     let has_blood_version = false
     let has_blood_commit = false
     let has_firefox_branch = false
@@ -86,6 +89,10 @@ pub fn parse_toolchain_toml(src: str) -> ToolchainConfig fails { ConfigError } {
         }
         let val = strip_toml_quotes(val_raw, line_no)?
         match key {
+            "bloodhound_version" => {
+                bloodhound_version = val
+                has_bloodhound_version = true
+            }
             "blood_version" => {
                 blood_version = val
                 has_blood_version = true
@@ -109,18 +116,31 @@ pub fn parse_toolchain_toml(src: str) -> ToolchainConfig fails { ConfigError } {
         }
     }
 
+    if !has_bloodhound_version { fail ConfigError.MissingKey { key: "bloodhound_version" } }
     if !has_blood_version { fail ConfigError.MissingKey { key: "blood_version" } }
     if !has_blood_commit { fail ConfigError.MissingKey { key: "blood_commit" } }
     if !has_firefox_branch { fail ConfigError.MissingKey { key: "firefox_branch" } }
     if !has_firefox_commit { fail ConfigError.MissingKey { key: "firefox_commit" } }
 
     ToolchainConfig {
+        bloodhound_version: bloodhound_version
         blood_version: blood_version
         blood_commit: blood_commit
         firefox_branch: firefox_branch
         firefox_commit: firefox_commit
         firefox_tarball_sha256: firefox_tarball_sha256
     }
+}
+
+pub fn render_version_pref_js(version: str) -> str fails { ConfigError } {
+    let trimmed = version.trim()
+    if trimmed.is_empty() {
+        fail ConfigError.Malformed { line: 0, message: "bloodhound_version must not be empty" }
+    }
+    if trimmed.contains("\"") || trimmed.contains("\\") || trimmed.contains("\n") || trimmed.contains("\r") {
+        fail ConfigError.Malformed { line: 0, message: "bloodhound_version contains invalid characters" }
+    }
+    "pref(\"bloodhound.app.version\", \"$trimmed\");\n"
 }
 
 pub fn load_toolchain(repo_root: str) -> ToolchainConfig needs { std.sys.Fs } fails { ConfigError } {
@@ -214,13 +234,22 @@ test "policies.json disables bloat while preserving Firefox Sync" {
 }
 
 test "parse toolchain.toml and reject missing keys or placeholders" {
-    let sample = "# comment\nblood_version = \"0.0.30\"\nblood_commit = \"abc\"\nfirefox_branch = \"release\"\nfirefox_commit = \"def\"\nfirefox_tarball_sha256 = \"0123\"\n"
+    let sample = "# comment\nbloodhound_version = \"0.1.0\"\nblood_version = \"0.0.30\"\nblood_commit = \"abc\"\nfirefox_branch = \"release\"\nfirefox_commit = \"def\"\nfirefox_tarball_sha256 = \"0123\"\n"
     let cfg = parse_toolchain_toml(sample)?
+    assert(cfg.bloodhound_version == "0.1.0")
     assert(cfg.blood_version == "0.0.30")
     assert(cfg.blood_commit == "abc")
     assert(cfg.firefox_branch == "release")
     assert(cfg.firefox_commit == "def")
     assert(cfg.firefox_tarball_sha256 == "0123")
+
+    let pref_js = render_version_pref_js(cfg.bloodhound_version)?
+    assert(pref_js == "pref(\"bloodhound.app.version\", \"0.1.0\");\n")
+
+    let bad_ver: Result<str, ConfigError> = try render_version_pref_js("")
+    assert(bad_ver.is_err())
+    let bad_ver_quote: Result<str, ConfigError> = try render_version_pref_js("0.1.0\";evil")
+    assert(bad_ver_quote.is_err())
 
     let missing: Result<ToolchainConfig, ConfigError> = try parse_toolchain_toml("blood_version = \"0.0.30\"\n")
     assert(missing.is_err())

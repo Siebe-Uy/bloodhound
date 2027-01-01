@@ -157,6 +157,16 @@ pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMod
     let prefs_dst = path_join(pref_dir, "bloodhound-prefs.js")
     copy_file_atomic(prefs_src, prefs_dst)?
 
+    let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let version_js = cli.config.render_version_pref_js(tc.bloodhound_version) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let version_dst = path_join(pref_dir, "bloodhound-version.js")
+    std.sys.Fs.write_atomic(version_dst, std.bytes.of_str(version_js).view_of()) catch { e => fail BuilderError.Io { path: version_dst, message: e.kind.message() } }
+
+    let swap_src = path_join(root, "scripts/bloodhound-apply-update.sh")
+    let swap_dst = path_join(app_path, "Contents/Resources/bloodhound-apply-update.sh")
+    copy_file_atomic(swap_src, swap_dst)?
+    run_inherit("chmod", ["755", swap_dst], root)?
+
     // Remove Firefox's stock Assets.car so macOS renders Bloodhound's firefox.icns.
     let assets_car = path_join(app_path, "Contents/Resources/Assets.car")
     let has_assets_car = std.sys.Fs.exists(assets_car) catch { e => fail BuilderError.Io { path: assets_car.clone(), message: e.kind.message() } }
@@ -445,6 +455,55 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     let app_path = find_app_bundle(dist_dir)?
     install_bundle_assets(root, app_path, mode)?
     std.sys.Stdio.eprintln("Installed Bloodhound assets into $app_path.")
+}
+
+pub fn cmd_package() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
+    let root = resolve_root()?
+    let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
+    let version = tc.bloodhound_version.trim()
+    let vendor = vendor_dir(root)
+    let release_dist = path_join(vendor, "objdir-release/dist")
+    let artifact_dist = path_join(vendor, "objdir-artifact/dist")
+
+    let app_path = find_app_bundle(release_dist) catch { _ => find_app_bundle(artifact_dist)? }
+    let out_dir = path_join(root, "build/dist")
+    let staging_dir = path_join(out_dir, "staging")
+    let dmg_root = path_join(out_dir, "dmg-root")
+    let staged_app = path_join(staging_dir, "Bloodhound.app")
+
+    std.sys.Fs.remove_tree(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir.clone(), message: e.kind.message() } }
+    std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
+    std.sys.Fs.make_dir_all(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir.clone(), message: e.kind.message() } }
+    std.sys.Fs.make_dir_all(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root.clone(), message: e.kind.message() } }
+
+    run_inherit("cp", ["-R", app_path, staged_app.clone()], root)?
+
+    let skip_adhoc = std.os.env("BLOODHOUND_SKIP_ADHOC_SIGN") ?? ""
+    if skip_adhoc != "1" {
+        run_inherit("codesign", ["--force", "--deep", "-s", "-", staged_app.clone()], root)?
+    }
+
+    let tar_name = "Bloodhound-$version-macos-arm64.tar.gz"
+    let dmg_name = "Bloodhound-$version-macos-arm64.dmg"
+    let tar_path = path_join(out_dir, tar_name.clone())
+    let dmg_path = path_join(out_dir, dmg_name.clone())
+
+    run_inherit("env", ["COPYFILE_DISABLE=1", "tar", "-czf", tar_path.clone(), "-C", staging_dir.clone(), "Bloodhound.app"], root)?
+
+    let dmg_app = path_join(dmg_root, "Bloodhound.app")
+    run_inherit("cp", ["-R", staged_app.clone(), dmg_app], root)?
+    run_inherit("ln", ["-s", "/Applications", path_join(dmg_root, "Applications")], root)?
+    run_inherit("hdiutil", ["create", "-volname", "Bloodhound", "-srcfolder", dmg_root.clone(), "-ov", "-format", "UDZO", dmg_path.clone()], root)?
+
+    let tar_sha = run_capture("shasum", ["-a", "256", tar_path.clone()], root)?.split(" ")[0].trim().clone()
+    let dmg_sha = run_capture("shasum", ["-a", "256", dmg_path.clone()], root)?.split(" ")[0].trim().clone()
+    let sums_content = "$tar_sha  $tar_name\n$dmg_sha  $dmg_name\n"
+    let sums_path = path_join(out_dir, "SHA256SUMS.txt")
+    std.sys.Fs.write_atomic(sums_path, std.bytes.of_str(sums_content).view_of()) catch { e => fail BuilderError.Io { path: sums_path, message: e.kind.message() } }
+
+    std.sys.Fs.remove_tree(staging_dir) catch { e => fail BuilderError.Io { path: staging_dir, message: e.kind.message() } }
+    std.sys.Fs.remove_tree(dmg_root) catch { e => fail BuilderError.Io { path: dmg_root, message: e.kind.message() } }
+    std.sys.Stdio.eprintln("Packaged release artifacts in $out_dir: $tar_name, $dmg_name, SHA256SUMS.txt")
 }
 
 pub fn cmd_run() needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
