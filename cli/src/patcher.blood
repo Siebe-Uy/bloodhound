@@ -323,33 +323,33 @@ pub fn export_series(repo_dir: str, patches_dir: str, base_commit: str) -> Vec<s
     std.sys.Fs.remove_tree(staging_dir) catch { e => fail PatchError.Io { path: staging_dir, message: e.kind.message() } }
     std.sys.Fs.make_dir_all(staging_dir) catch { e => fail PatchError.Io { path: staging_dir, message: e.kind.message() } }
 
-    let fp_out = run_git(repo_dir, ["format-patch", "--no-signature", "--no-stat", "-o", staging_dir.clone(), range]) catch { e => fail cleanup_staging_with_error(staging_dir, e) }
+    let fp_out = run_git(repo_dir, ["format-patch", "--no-signature", "--no-stat", "-o", staging_dir.clone(), range.clone()]) catch { e => fail cleanup_staging_with_error(staging_dir, e) }
 
     let new_names: Vec<str> = []
+    let new_name_set: std.Set<str> = std.Set.new<str>()
     for line in fp_out.lines() {
         let trimmed = line.trim()
         if trimmed.is_empty() {
             continue
         }
         let fname = std.path.file_name_in(flavor, trimmed) catch { _ => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: trimmed.clone(), message: "unexpected format-patch output path" }) }
+        let _ = new_name_set.insert(fname.clone())
         new_names.push(fname)
     }
 
+    if new_names.is_empty() {
+        fail cleanup_staging_with_error(staging_dir, PatchError.GitFailed { args: "format-patch", stderr: "no exportable patch files emitted for $range" })
+    }
+
     let series_path = std.path.join_in(flavor, patches_dir, "series")
+    let old_entries: Vec<str> = []
     let series_exists = std.sys.Fs.exists(series_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path.clone(), message: e.kind.message() }) }
     if series_exists {
         let old_src = std.sys.Fs.read_text(series_path) catch {
             std.sys.IoError { kind, .. } => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path.clone(), message: kind.message() })
             std.Malformed { .. } => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path.clone(), message: "invalid UTF-8" })
         }
-        let old_entries = parse_series(old_src) catch { e => fail cleanup_staging_with_error(staging_dir, e) }
-        for old_name in old_entries {
-            let old_path = std.path.join_in(flavor, patches_dir, old_name)
-            let exists = std.sys.Fs.exists(old_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: old_path.clone(), message: e.kind.message() }) }
-            if exists {
-                std.sys.Fs.remove(old_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: old_path, message: e.kind.message() }) }
-            }
-        }
+        old_entries = parse_series(old_src) catch { e => fail cleanup_staging_with_error(staging_dir, e) }
     }
 
     let series_buf = ""
@@ -361,7 +361,19 @@ pub fn export_series(repo_dir: str, patches_dir: str, base_commit: str) -> Vec<s
         series_buf.push("$name\n")
     }
 
-    std.sys.write_text(series_path, series_buf) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path, message: e.kind.message() }) }
+    std.sys.Fs.write_atomic(series_path, std.bytes.of_str(series_buf).view_of()) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: series_path, message: e.kind.message() }) }
+
+    for old_name in old_entries {
+        if new_name_set.contains(old_name) {
+            continue
+        }
+        let old_path = std.path.join_in(flavor, patches_dir, old_name)
+        let exists = std.sys.Fs.exists(old_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: old_path.clone(), message: e.kind.message() }) }
+        if exists {
+            std.sys.Fs.remove(old_path) catch { e => fail cleanup_staging_with_error(staging_dir, PatchError.Io { path: old_path, message: e.kind.message() }) }
+        }
+    }
+
     std.sys.Fs.remove_tree(staging_dir) catch { e => fail PatchError.Io { path: staging_dir, message: e.kind.message() } }
     new_names
 }
@@ -410,11 +422,46 @@ priv fn verify_patch_apply_and_rollback(root: str) needs { std.sys.Fs, std.sys.P
     let applied_again = apply_series(repo1, patches1)?
     assert(applied_again.len() == 0)
 
-    // Export round-trip
+    // Export round-trip: overwrite existing series with a stale patch file
     let exported_dir = "$root/exported"
+    std.sys.Fs.make_dir_all(exported_dir)?
+    std.sys.write_text("$exported_dir/0000-stale.patch", "stale patch content\n")?
+    std.sys.write_text("$exported_dir/series", "0000-stale.patch\n")?
     let exported = export_series(repo1, exported_dir, base_head)?
     assert(exported.len() == 2)
     assert(std.sys.Fs.exists("$exported_dir/series")?)
+    assert(!std.sys.Fs.exists("$exported_dir/0000-stale.patch")?)
+    let exported_series = std.sys.Fs.read_text("$exported_dir/series")?
+    assert(exported_series == "${exported[0]}\n${exported[1]}\n")
+    assert(std.sys.Fs.exists("$exported_dir/${exported[0]}")?)
+    assert(std.sys.Fs.exists("$exported_dir/${exported[1]}")?)
+
+    // No-commit export (count == 0) leaves existing patches and series intact
+    let empty_export = export_series(repo1, exported_dir, "HEAD")?
+    assert(empty_export.is_empty())
+    assert(std.sys.Fs.read_text("$exported_dir/series")? == exported_series)
+    assert(std.sys.Fs.exists("$exported_dir/${exported[0]}")?)
+    assert(std.sys.Fs.exists("$exported_dir/${exported[1]}")?)
+
+    // Merge-only range (rev-list --count > 0, format-patch emits 0 files) fails without wiping patches
+    let repo3 = "$root/repo3"
+    std.sys.Fs.make_dir_all(repo3)?
+    let _ = test_git(repo3, ["init"])?
+    std.sys.write_text("$repo3/base.txt", "base\n")?
+    let _ = test_git(repo3, ["add", "base.txt"])?
+    let _ = test_git(repo3, ["-c", "user.name=Test", "-c", "user.email=test@local", "-c", "commit.gpgsign=false", "commit", "-m", "base"])?
+    let _ = test_git(repo3, ["checkout", "-b", "side"])?
+    std.sys.write_text("$repo3/side.txt", "side\n")?
+    let _ = test_git(repo3, ["add", "side.txt"])?
+    let _ = test_git(repo3, ["-c", "user.name=Test", "-c", "user.email=test@local", "-c", "commit.gpgsign=false", "commit", "-m", "side"])?
+    let side_head = test_git(repo3, ["rev-parse", "HEAD"])?.trim().clone()
+    let _ = test_git(repo3, ["checkout", "-"])?
+    let _ = test_git(repo3, ["-c", "user.name=Test", "-c", "user.email=test@local", "-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-edit", "side"])?
+    let merge_only_res: Result<Vec<str>, PatchError> = try export_series(repo3, exported_dir, side_head)
+    assert(merge_only_res.is_err())
+    assert(std.sys.Fs.read_text("$exported_dir/series")? == exported_series)
+    assert(std.sys.Fs.exists("$exported_dir/${exported[0]}")?)
+    assert(std.sys.Fs.exists("$exported_dir/${exported[1]}")?)
 
     // Conflict rollback on clean repo2
     let repo2 = "$root/repo2"
