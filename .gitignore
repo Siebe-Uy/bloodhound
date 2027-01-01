@@ -1,0 +1,9 @@
+vendor/
+build/
+objdir-*/
+profiles/
+.blood-cache/
+*.dylib
+*.o
+*.a
+.DS_Store
