@@ -18,6 +18,18 @@ function defaultGetBoolPref(name, fallback) {
   }
 }
 
+function defaultSetBoolPref(name, value) {
+  const prefs = globalThis.Services?.prefs;
+  if (!prefs?.setBoolPref) {
+    return;
+  }
+  try {
+    prefs.setBoolPref(name, Boolean(value));
+  } catch {
+    // Ignore preference write errors.
+  }
+}
+
 const EXTENSION_POPUP_IDS = new Set([
   "customizationui-widget-panel",
   "widget-overflow",
@@ -92,6 +104,7 @@ export function createSidebarController(deps = {}) {
   const getWin = () => deps.window ?? globalThis.window ?? null;
   const bridge = deps.bridge ?? null;
   const getBoolPref = deps.getBoolPref ?? defaultGetBoolPref;
+  const setBoolPref = deps.setBoolPref ?? defaultSetBoolPref;
   const onActivateResult = deps.onActivateResult ?? (() => {});
   const onOpenUrl = deps.onOpenUrl ?? null;
   const getSearchUrl = deps.getSearchUrl ?? null;
@@ -99,15 +112,75 @@ export function createSidebarController(deps = {}) {
   const onCreateWorkspace = deps.onCreateWorkspace ?? null;
   const onSplitActive = deps.onSplitActive ?? null;
   const onOpenEssential = deps.onOpenEssential ?? (() => {});
+  const compactHideDelayMs = deps.compactHideDelayMs ?? 220;
+  const setTimeoutFn =
+    deps.setTimeoutFn ?? ((fn, ms) => globalThis.setTimeout?.(fn, ms));
+  const clearTimeoutFn =
+    deps.clearTimeoutFn ?? ((id) => globalThis.clearTimeout?.(id));
 
   let mode = "expanded";
   let revealed = false;
+  let hideTimer = null;
   const openPopups = new Set();
   let quickOpen = false;
   let quickMode = "switch";
   let results = [];
   let selectedIndex = 0;
   let cleanupFns = [];
+
+  function cancelPendingHide() {
+    if (hideTimer !== null) {
+      clearTimeoutFn(hideTimer);
+      hideTimer = null;
+    }
+  }
+
+  function scheduleCompactHide() {
+    if (mode !== "compact" || openPopups.size > 0 || !revealed) {
+      return;
+    }
+    cancelPendingHide();
+    hideTimer = setTimeoutFn(() => {
+      hideTimer = null;
+      if (mode === "compact" && openPopups.size === 0) {
+        controller.setRevealed(false);
+      }
+    }, compactHideDelayMs);
+  }
+
+  function getSidebarRevealWidth() {
+    const sidebar = el("bloodhound-sidebar");
+    const offsetWidth = Number(sidebar?.offsetWidth ?? 0);
+    if (Number.isFinite(offsetWidth) && offsetWidth > 0) {
+      return offsetWidth;
+    }
+    const rectWidth = Number(sidebar?.getBoundingClientRect?.()?.width ?? 0);
+    if (Number.isFinite(rectWidth) && rectWidth > 0) {
+      return rectWidth;
+    }
+    return 240;
+  }
+
+  function isPointerInNativeWindowControls(evt) {
+    const x = evt?.clientX;
+    const y = evt?.clientY;
+    if (
+      typeof x !== "number" ||
+      typeof y !== "number" ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return false;
+    }
+    const revealWidth = getSidebarRevealWidth();
+    const header = el("bloodhound-window-controls");
+    const headerRect = header?.getBoundingClientRect?.();
+    const headerBottom =
+      headerRect && Number.isFinite(headerRect.bottom) && headerRect.bottom > 0
+        ? Math.max(headerRect.bottom + 4, 48)
+        : 56;
+    return x > 2 && x < revealWidth - 2 && y > 2 && y <= headerBottom;
+  }
 
   function listen(target, type, fn, options) {
     if (!target?.addEventListener) {
@@ -196,19 +269,25 @@ export function createSidebarController(deps = {}) {
       if (nextMode !== "expanded" && nextMode !== "collapsed" && nextMode !== "compact") {
         return;
       }
+      cancelPendingHide();
       mode = nextMode;
       if (mode !== "compact") {
         revealed = true;
+      }
+      if (mode === "compact" || mode === "expanded") {
+        setBoolPref(SIDEBAR_COMPACT_PREF, mode === "compact");
       }
       syncAttributes();
     },
 
     setRevealed(nextRevealed) {
+      cancelPendingHide();
       revealed = Boolean(nextRevealed);
       syncAttributes();
     },
 
     setExtensionPopupOpen(isOpen, popupId) {
+      cancelPendingHide();
       const key = normalizePopupKey(popupId);
       if (isOpen) {
         openPopups.add(key);
@@ -497,18 +576,59 @@ export function createSidebarController(deps = {}) {
 
       listen(edge, "pointerenter", () => {
         if (mode === "compact") {
+          cancelPendingHide();
           controller.setRevealed(true);
         }
       });
 
       listen(sidebar, "pointerenter", () => {
         if (mode === "compact") {
+          cancelPendingHide();
           controller.setRevealed(true);
         }
       });
 
-      listen(sidebar, "pointerleave", () => {
-        if (mode === "compact" && openPopups.size === 0) {
+      listen(sidebar, "pointerleave", (evt) => {
+        if (mode !== "compact" || openPopups.size > 0) {
+          return;
+        }
+        const related = evt?.relatedTarget ?? null;
+        if (
+          related &&
+          (related === edge ||
+            (typeof edge?.contains === "function" && edge.contains(related)) ||
+            (typeof sidebar?.contains === "function" && sidebar.contains(related)))
+        ) {
+          return;
+        }
+        // On macOS, native traffic-light NSButtons sit above Gecko's ChildView,
+        // firing pointerleave with relatedTarget === null while the pointer is
+        // still over #bloodhound-window-controls. Keep the sidebar open.
+        if (!related && isPointerInNativeWindowControls(evt)) {
+          cancelPendingHide();
+          return;
+        }
+        scheduleCompactHide();
+      });
+
+      listen(doc, "pointermove", (evt) => {
+        if (mode !== "compact" || !revealed || openPopups.size > 0) {
+          return;
+        }
+        const x = evt?.clientX;
+        if (typeof x !== "number" || !Number.isFinite(x)) {
+          return;
+        }
+        if (x <= getSidebarRevealWidth()) {
+          cancelPendingHide();
+        } else if (hideTimer === null) {
+          scheduleCompactHide();
+        }
+      });
+
+      listen(win, "blur", () => {
+        if (mode === "compact" && openPopups.size === 0 && revealed) {
+          cancelPendingHide();
           controller.setRevealed(false);
         }
       });
@@ -638,6 +758,7 @@ export function createSidebarController(deps = {}) {
     },
 
     destroy() {
+      cancelPendingHide();
       openPopups.clear();
       for (const fn of cleanupFns) {
         fn();
@@ -757,6 +878,26 @@ export function mountSingleToolbarSlots(doc) {
     }
   }
   const navSlot = doc.getElementById("bloodhound-nav-slot");
+  const urlbarSlot = doc.getElementById("bloodhound-urlbar-slot");
+  const extSlot = doc.getElementById("bloodhound-extensions-slot");
+  if (toolbar && doc.createElement && (navSlot || extSlot)) {
+    let toolbarRow = doc.getElementById("bloodhound-toolbar-row");
+    if (!toolbarRow) {
+      toolbarRow = doc.createElement("div");
+      toolbarRow.id = "bloodhound-toolbar-row";
+      if (urlbarSlot && urlbarSlot.parentNode === toolbar && typeof toolbar.insertBefore === "function") {
+        toolbar.insertBefore(toolbarRow, urlbarSlot);
+      } else {
+        toolbar.appendChild?.(toolbarRow);
+      }
+    }
+    if (navSlot && navSlot.parentNode !== toolbarRow) {
+      toolbarRow.appendChild?.(navSlot);
+    }
+    if (extSlot && extSlot.parentNode !== toolbarRow) {
+      toolbarRow.appendChild?.(extSlot);
+    }
+  }
   if (navSlot) {
     for (const id of ["back-button", "forward-button", "stop-reload-button"]) {
       const node = doc.getElementById(id);
@@ -765,12 +906,10 @@ export function mountSingleToolbarSlots(doc) {
       }
     }
   }
-  const urlbarSlot = doc.getElementById("bloodhound-urlbar-slot");
   const urlbarContainer = doc.getElementById("urlbar-container");
   if (urlbarSlot && urlbarContainer && urlbarContainer.parentNode !== urlbarSlot) {
     urlbarSlot.appendChild(urlbarContainer);
   }
-  const extSlot = doc.getElementById("bloodhound-extensions-slot");
   const unifiedExtBtn = doc.getElementById("unified-extensions-button");
   if (extSlot && unifiedExtBtn && unifiedExtBtn.parentNode !== extSlot) {
     extSlot.appendChild(unifiedExtBtn);
@@ -859,14 +998,48 @@ export function wireWindowLifecycle({
     scheduleSave();
   };
 
+  const RELEVANT_TAB_ATTRS = new Set([
+    "label",
+    "image",
+    "busy",
+    "pinned",
+    "soundplaying",
+    "muted",
+    "pending",
+    "usercontextid",
+    "selected",
+  ]);
+  const PERSISTED_TAB_ATTRS = new Set([
+    "label",
+    "pinned",
+    "soundplaying",
+    "pending",
+    "usercontextid",
+  ]);
+
   const handleBackgroundAttr = (evt) => {
+    const changed = evt?.detail?.changed;
+    if (Array.isArray(changed) && changed.length > 0) {
+      let relevant = false;
+      for (const attr of changed) {
+        if (RELEVANT_TAB_ATTRS.has(attr)) {
+          relevant = true;
+          break;
+        }
+      }
+      if (!relevant) {
+        return;
+      }
+    }
     const tab = evt?.target ?? null;
     if (tab) {
       const isActive = Boolean(tab.selected || tab === gBrowser?.selectedTab);
       workspaces?.syncTab?.(tab, windowId, { nowMs: isActive ? Date.now() : 0 });
     }
     onRender();
-    scheduleSave();
+    if (!Array.isArray(changed) || changed.some((attr) => PERSISTED_TAB_ATTRS.has(attr))) {
+      scheduleSave();
+    }
   };
 
   listen(tabContainer, "TabOpen", handleOpenOrSelect);
@@ -992,6 +1165,9 @@ function bootstrapInFirefox() {
     return;
   }
 
+  // Mark root immediately so CSS avoids expensive :root:has(...) invalidations.
+  globalThis.document.documentElement?.setAttribute?.("data-bloodhound", "true");
+
   const start = () => {
     if (!globalThis.gBrowser) {
       logBloodhound("warn", "gBrowser unavailable; skipping bootstrap");
@@ -1003,12 +1179,6 @@ function bootstrapInFirefox() {
       );
       const { createBloodhoundWorkspaces, getTabContainerId } = globalThis.ChromeUtils.importESModule(
         "chrome://bloodhound/content/modules/BloodhoundWorkspaces.sys.mjs"
-      );
-      const { createBloodhoundSuspender } = globalThis.ChromeUtils.importESModule(
-        "chrome://bloodhound/content/modules/BloodhoundSuspender.sys.mjs"
-      );
-      const { createBloodhoundSplitView } = globalThis.ChromeUtils.importESModule(
-        "chrome://bloodhound/content/modules/BloodhoundSplitView.sys.mjs"
       );
 
       if (!BloodhoundBridge.isReady) {
@@ -1047,23 +1217,36 @@ function bootstrapInFirefox() {
         globalThis.window?.docShell?.outerWindowID ??
         1;
       const workspaces = createBloodhoundWorkspaces({ bridge: BloodhoundBridge });
-      const splitView = createBloodhoundSplitView({
-        bridge: BloodhoundBridge,
-        document: globalThis.document,
-        getPaneElement: (key) => {
-          const tab = workspaces.findTabByKey(globalThis.gBrowser, key);
-          return tab?.linkedPanel
-            ? globalThis.document.getElementById(tab.linkedPanel)
-            : null;
-        },
-        getFocusElement: (key) =>
-          workspaces.findTabByKey(globalThis.gBrowser, key)?.linkedBrowser ?? null,
-      });
-      const suspender = createBloodhoundSuspender({
-        bridge: BloodhoundBridge,
-        gBrowser: globalThis.gBrowser,
-        findTabByKey: (key) => workspaces.findTabByKey(globalThis.gBrowser, key),
-      });
+      let splitViewInstance = null;
+      const ensureSplitView = () => {
+        if (!splitViewInstance) {
+          const { createBloodhoundSplitView } = globalThis.ChromeUtils.importESModule(
+            "chrome://bloodhound/content/modules/BloodhoundSplitView.sys.mjs"
+          );
+          splitViewInstance = createBloodhoundSplitView({
+            bridge: BloodhoundBridge,
+            document: globalThis.document,
+            getPaneElement: (key) => {
+              const tab = workspaces.findTabByKey(globalThis.gBrowser, key);
+              return tab?.linkedPanel
+                ? globalThis.document.getElementById(tab.linkedPanel)
+                : null;
+            },
+            getFocusElement: (key) =>
+              workspaces.findTabByKey(globalThis.gBrowser, key)?.linkedBrowser ?? null,
+          });
+        }
+        return splitViewInstance;
+      };
+      const splitView = {
+        getState: () => (splitViewInstance ? splitViewInstance.getState() : { panes: [] }),
+        createSplit: (...args) => ensureSplitView().createSplit(...args),
+        addPane: (...args) => ensureSplitView().addPane(...args),
+        removePane: (...args) => splitViewInstance?.removePane(...args),
+        dissolve: (...args) => splitViewInstance?.dissolve(...args),
+        focusPane: (...args) => splitViewInstance?.focusPane(...args),
+      };
+      let suspender = null;
 
       const renderSidebarSections = (activeWsId) => {
         const activeId = activeWsId ?? workspaces.getActiveWorkspaceId(windowId);
@@ -1144,17 +1327,6 @@ function bootstrapInFirefox() {
       };
 
       // Point about:newtab to Bloodhound's clean Obsidian Precision new tab page.
-      try {
-        const { AboutNewTab } = globalThis.ChromeUtils.importESModule(
-          "resource:///modules/AboutNewTab.sys.mjs"
-        );
-        if (AboutNewTab && AboutNewTab.newTabURL !== BLOODHOUND_NEWTAB_URL) {
-          AboutNewTab.newTabURL = BLOODHOUND_NEWTAB_URL;
-        }
-      } catch (err) {
-        logBloodhound("warn", `AboutNewTab override skipped: ${err?.message ?? String(err)}`);
-      }
-
       const controller = createSidebarController({
         bridge: BloodhoundBridge,
         getSearchUrl: (query) => {
@@ -1239,16 +1411,27 @@ function bootstrapInFirefox() {
         },
       });
 
-      mountSingleToolbarSlots(globalThis.document);
-      const stopExtObserver = observeExtensionToolbarWidgets(globalThis.document);
+      let renderScheduled = false;
+      let renderRafId = null;
+      const scheduleRender = (wsId = null) => {
+        if (renderScheduled) {
+          return;
+        }
+        const raf = globalThis.window?.requestAnimationFrame;
+        if (typeof raf !== "function") {
+          renderSidebarSections(wsId ?? workspaces.getActiveWorkspaceId(windowId));
+          return;
+        }
+        renderScheduled = true;
+        renderRafId = raf(() => {
+          renderScheduled = false;
+          renderRafId = null;
+          renderSidebarSections(wsId ?? workspaces.getActiveWorkspaceId(windowId));
+        });
+      };
+
       workspaces.reconcileContainers();
       workspaces.reconcileWindowTabs(windowId, globalThis.gBrowser);
-      const saveRes = BloodhoundBridge.saveState();
-      if (saveRes.ok) {
-        logBloodhound("info", "bloodhound-state.bin saved");
-      } else {
-        logBloodhound("warn", `bloodhound-state.bin save failed: ${saveRes.code}`);
-      }
       controller.init();
       renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
       const lifecycle = wireWindowLifecycle({
@@ -1258,11 +1441,51 @@ function bootstrapInFirefox() {
         workspaces,
         splitView,
         bridge: BloodhoundBridge,
-        onRender: () => renderSidebarSections(workspaces.getActiveWorkspaceId(windowId)),
+        onRender: () => scheduleRender(),
         setTimeoutFn: (fn, ms) => globalThis.window.setTimeout(fn, ms),
         clearTimeoutFn: (id) => globalThis.window.clearTimeout(id),
       });
-      suspender.start();
+
+      let stopExtObserver = () => {};
+      let unloaded = false;
+      const runDeferredStartup = () => {
+        if (unloaded) {
+          return;
+        }
+        try {
+          const { AboutNewTab } = globalThis.ChromeUtils.importESModule(
+            "resource:///modules/AboutNewTab.sys.mjs"
+          );
+          if (AboutNewTab && AboutNewTab.newTabURL !== BLOODHOUND_NEWTAB_URL) {
+            AboutNewTab.newTabURL = BLOODHOUND_NEWTAB_URL;
+          }
+        } catch (err) {
+          logBloodhound("warn", `AboutNewTab override skipped: ${err?.message ?? String(err)}`);
+        }
+        stopExtObserver = observeExtensionToolbarWidgets(globalThis.document);
+        const { createBloodhoundSuspender } = globalThis.ChromeUtils.importESModule(
+          "chrome://bloodhound/content/modules/BloodhoundSuspender.sys.mjs"
+        );
+        suspender = createBloodhoundSuspender({
+          bridge: BloodhoundBridge,
+          gBrowser: globalThis.gBrowser,
+          findTabByKey: (key) => workspaces.findTabByKey(globalThis.gBrowser, key),
+        });
+        suspender.start();
+        if (globalThis.BloodhoundUI) {
+          globalThis.BloodhoundUI.suspender = suspender;
+        }
+        lifecycle.scheduleSave();
+        logBloodhound("info", "deferred startup complete");
+      };
+
+      if (typeof globalThis.ChromeUtils?.idleDispatch === "function") {
+        globalThis.ChromeUtils.idleDispatch(runDeferredStartup);
+      } else if (typeof globalThis.window?.setTimeout === "function") {
+        globalThis.window.setTimeout(runDeferredStartup, 0);
+      } else {
+        runDeferredStartup();
+      }
       logBloodhound("info", "bootstrap complete");
 
       globalThis.BloodhoundUI = {
@@ -1277,9 +1500,14 @@ function bootstrapInFirefox() {
       globalThis.window?.addEventListener?.(
         "unload",
         () => {
+          unloaded = true;
+          if (renderRafId !== null) {
+            globalThis.window?.cancelAnimationFrame?.(renderRafId);
+            renderRafId = null;
+          }
           stopExtObserver();
           lifecycle.dispose();
-          suspender.stop();
+          suspender?.stop();
           controller.destroy();
         },
         { once: true }
@@ -1289,12 +1517,24 @@ function bootstrapInFirefox() {
     }
   };
 
+  const startAfterPaint = () => {
+    // Mount single-toolbar slots immediately so there is no layout flash,
+    // then defer ctypes.open / FFI / workspace init to the next animation frame
+    // so the browser's first paint is never blocked.
+    mountSingleToolbarSlots(globalThis.document);
+    if (typeof globalThis.window?.requestAnimationFrame === "function") {
+      globalThis.window.requestAnimationFrame(() => start());
+    } else {
+      start();
+    }
+  };
+
   if (globalThis.gBrowser && globalThis.document.readyState !== "loading") {
-    start();
+    startAfterPaint();
   } else if (globalThis.window?.addEventListener) {
-    globalThis.window.addEventListener("load", start, { once: true });
+    globalThis.window.addEventListener("load", startAfterPaint, { once: true });
   } else {
-    globalThis.document.addEventListener("DOMContentLoaded", start, { once: true });
+    globalThis.document.addEventListener("DOMContentLoaded", startAfterPaint, { once: true });
   }
 }
 

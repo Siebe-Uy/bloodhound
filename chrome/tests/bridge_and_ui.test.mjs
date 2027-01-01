@@ -1327,6 +1327,8 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(toolbar.children[0].id, "bloodhound-window-controls");
     assert.equal(toolbar.children[0].children[0], titlebarButtons);
     assert.equal(toolbar.children[0].children[1].id, "bloodhound-sidebar-actions");
+    assert.equal(navSlot.parentNode.id, "bloodhound-toolbar-row");
+    assert.equal(extSlot.parentNode, navSlot.parentNode);
     assert.equal(navSlot.children.length, 3);
     assert.equal(urlbarSlot.children[0], urlbar);
     assert.equal(extSlot.children[0], unifiedBtn);
@@ -1580,5 +1582,145 @@ describe("bloodhound-sidebar controller", () => {
     assert.deepEqual(splitTabs, ["t1"]);
 
     controller.destroy();
+  });
+
+  it("keeps compact sidebar stable across slide-in grace delay, edge transitions, and macOS native window controls", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    sidebar.offsetWidth = 240;
+    const edge = new FakeElement("div", "bloodhound-sidebar-edge");
+    const windowControls = new FakeElement("div", "bloodhound-window-controls");
+    windowControls.getBoundingClientRect = () => ({ left: 10, right: 230, top: 12, bottom: 40, width: 220, height: 28 });
+    sidebar.appendChild(windowControls);
+
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-sidebar-edge": edge,
+      "bloodhound-window-controls": windowControls,
+    });
+    const win = new FakeElement("window");
+
+    let nextTimerId = 1;
+    const timers = new Map();
+    const controller = createSidebarController({
+      document: doc,
+      window: win,
+      getBoolPref: (name, fallback) =>
+        name === SIDEBAR_COMPACT_PREF ? true : fallback,
+      compactHideDelayMs: 220,
+      setTimeoutFn: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeoutFn: (id) => {
+        timers.delete(id);
+      },
+    });
+    controller.init();
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    // Hover edge reveals compact sidebar
+    edge.dispatchEvent({ type: "pointerenter" });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+
+    // Moving from sidebar onto the edge strip must NOT collapse or schedule hide
+    sidebar.dispatchEvent({ type: "pointerleave", relatedTarget: edge, clientX: 2, clientY: 20 });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    assert.equal(timers.size, 0);
+
+    // Moving onto native macOS traffic lights (relatedTarget === null inside #bloodhound-window-controls)
+    // must keep the sidebar open without scheduling a hide timer
+    sidebar.dispatchEvent({ type: "pointerleave", relatedTarget: null, clientX: 24, clientY: 22 });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    assert.equal(timers.size, 0);
+
+    // Moving pointer into the webpage past sidebar width schedules a delayed hide
+    doc.dispatchEvent({ type: "pointermove", clientX: 300, clientY: 120 });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    assert.equal(timers.size, 1);
+
+    // Moving back within sidebar width during the grace period cancels the hide
+    doc.dispatchEvent({ type: "pointermove", clientX: 120, clientY: 120 });
+    assert.equal(timers.size, 0);
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+
+    // Leaving sidebar into webpage hides after the grace delay fires
+    sidebar.dispatchEvent({ type: "pointerleave", relatedTarget: new FakeElement("browser"), clientX: 260, clientY: 120 });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    assert.equal(timers.size, 1);
+    const [{ fn: hideFn, ms: delayMs }] = [...timers.values()];
+    assert.equal(delayMs, 220);
+    timers.clear();
+    hideFn();
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    // Re-open, then blur window -> hides immediately and clears timers
+    edge.dispatchEvent({ type: "pointerenter" });
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    win.dispatchEvent({ type: "blur" });
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    // destroy() cancels any pending hide timer
+    edge.dispatchEvent({ type: "pointerenter" });
+    sidebar.dispatchEvent({ type: "pointerleave", relatedTarget: new FakeElement("browser"), clientX: 280, clientY: 120 });
+    assert.equal(timers.size, 1);
+    controller.destroy();
+    assert.equal(timers.size, 0);
+  });
+
+  it("persists compact/expanded sidebar mode across restarts via bloodhound.sidebar.compactMode", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const compactBtn = new FakeElement("button", "bloodhound-compact-toggle");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-compact-toggle": compactBtn,
+    });
+    const win = new FakeElement("window");
+    const prefs = new Map([[SIDEBAR_COMPACT_PREF, false]]);
+
+    const makeCtrl = () =>
+      createSidebarController({
+        document: doc,
+        window: win,
+        getBoolPref: (name, fallback) => (prefs.has(name) ? prefs.get(name) : fallback),
+        setBoolPref: (name, value) => prefs.set(name, Boolean(value)),
+      });
+
+    const first = makeCtrl();
+    first.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+
+    // Clicking compact toggle saves compactMode = true
+    compactBtn.dispatchEvent({ type: "click" });
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), true);
+    first.destroy();
+
+    // New session restores compact mode
+    const second = makeCtrl();
+    second.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    assert.equal(sidebar.getAttribute("data-revealed"), "false");
+
+    // Toggling back via Cmd+Alt+S saves compactMode = false
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyS",
+      key: "ß",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), false);
+    second.destroy();
+
+    // Next session restores expanded mode
+    const third = makeCtrl();
+    third.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+    third.destroy();
   });
 });

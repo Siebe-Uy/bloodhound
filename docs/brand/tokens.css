@@ -1,0 +1,103 @@
+/* ==========================================================================
+   Bloodhound Browser — Precision Instrument Design Tokens
+   Firefox-based browser powered by the Blood systems language
+   ========================================================================== */
+
+:root {
+  /* Brand Core */
+  --bh-crimson-500: #D91F3E; /* Primary brand mark & active signal */
+  --bh-crimson-400: #F03656; /* Dark-mode hover / high-contrast accent */
+  --bh-crimson-600: #B81430; /* Light-mode hover / pressed state */
+  --bh-crimson-soft: rgba(217, 31, 62, 0.14);
+  --bh-crimson-border: rgba(217, 31, 62, 0.36);
+
+  /* Neutral Scale (Obsidian -> Alabaster) */
+  --bh-obsidian-950: #090A0D;
+  --bh-obsidian-900: #0D0E12; /* Primary dark canvas / logo cutout */
+  --bh-obsidian-850: #13151B; /* Dark chrome / toolbar surface */
+  --bh-obsidian-800: #1A1D25; /* Elevated panel / active tab */
+  --bh-obsidian-700: #242834; /* Hover / input fill */
+  --bh-obsidian-600: #333847; /* Subtle dividers & borders */
+  --bh-zinc-400: #8E95A8;     /* Secondary / muted text */
+  --bh-zinc-300: #B8BECE;     /* Tertiary UI labels */
+  --bh-zinc-100: #F4F4F6;     /* Primary dark-mode text */
+  --bh-white: #FFFFFF;
+
+  /* Light Mode Neutrals */
+  --bh-paper-50: #F7F7F9;     /* Light chrome / toolbar */
+  --bh-paper-100: #EFEFF3;    /* Recessed tab strip / inputs */
+  --bh-paper-200: #E2E4EB;    /* Borders & separators */
+  --bh-ink-900: #111318;      /* Primary light-mode text */
+  --bh-ink-600: #4B5162;      /* Secondary light-mode text */
+
+  /* Semantic Status */
+  --bh-status-ok: #10B981;
+  --bh-status-warn: #F59E0B;
+  --bh-status-err: #EF4444;
+  --bh-status-info: #3B82F6;
+
+  /* Typography */
+  --bh-font-display: 'Space Grotesk', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --bh-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --bh-font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace;
+
+  /* Type Scale */
+  --bh-text-xs: 0.75rem;      /* 12px — tab labels, badges, telemetry */
+  --bh-text-sm: 0.8125rem;    /* 13px — URL bar, menus, compact UI */
+  --bh-text-base: 0.9375rem;  /* 15px — settings, docs body */
+  --bh-text-lg: 1.125rem;     /* 18px — section headers */
+  --bh-text-xl: 1.5rem;       /* 24px — view titles */
+  --bh-text-2xl: 2.25rem;     /* 36px — marketing / hero display */
+
+  /* Radii (Swiss / Precision Geometry) */
+  --bh-radius-xs: 4px;        /* Badges, pills, tiny controls */
+  --bh-radius-sm: 6px;        /* Buttons, inputs, tabs */
+  --bh-radius-md: 10px;       /* Cards, popovers, URL bar */
+  --bh-radius-lg: 14px;       /* Modals, browser window frame */
+  --bh-radius-icon: 22.5%;    /* Squircle app icon ratio */
+
+  /* Spacing (4px base grid) */
+  --bh-space-1: 4px;
+  --bh-space-2: 8px;
+  --bh-space-3: 12px;
+  --bh-space-4: 16px;
+  --bh-space-6: 24px;
+  --bh-space-8: 32px;
+  --bh-space-12: 48px;
+
+  /* Motion (Snappy, Zero-Bloat) */
+  --bh-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --bh-duration-fast: 110ms;
+  --bh-duration-base: 180ms;
+}
+
+/* Default Theme: Dark (Obsidian Precision) */
+:root,
+[data-theme="dark"] {
+  --bh-bg-canvas: var(--bh-obsidian-900);
+  --bh-bg-chrome: var(--bh-obsidian-850);
+  --bh-bg-surface: var(--bh-obsidian-800);
+  --bh-bg-elevated: var(--bh-obsidian-700);
+  --bh-border-subtle: rgba(255, 255, 255, 0.08);
+  --bh-border-strong: rgba(255, 255, 255, 0.16);
+  --bh-text-primary: var(--bh-zinc-100);
+  --bh-text-secondary: var(--bh-zinc-400);
+  --bh-accent: var(--bh-crimson-500);
+  --bh-accent-hover: var(--bh-crimson-400);
+  --bh-shadow-window: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+/* Light Theme: Crisp Alabaster */
+[data-theme="light"] {
+  --bh-bg-canvas: var(--bh-white);
+  --bh-bg-chrome: var(--bh-paper-50);
+  --bh-bg-surface: var(--bh-paper-100);
+  --bh-bg-elevated: var(--bh-white);
+  --bh-border-subtle: rgba(17, 19, 24, 0.09);
+  --bh-border-strong: rgba(17, 19, 24, 0.18);
+  --bh-text-primary: var(--bh-ink-900);
+  --bh-text-secondary: var(--bh-ink-600);
+  --bh-accent: var(--bh-crimson-500);
+  --bh-accent-hover: var(--bh-crimson-600);
+  --bh-shadow-window: 0 20px 56px rgba(17, 19, 24, 0.12);
+}

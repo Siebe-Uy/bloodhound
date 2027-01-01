@@ -2,9 +2,10 @@
 // Stock Mozilla Firefox Sync (identity.fxaccounts.enabled) is intentionally left
 // available and dormant unless the user signs in.
 
-// Vertical tabs & Bloodhound sidebar / suspender defaults
-pref("sidebar.revamp", true);
-pref("sidebar.verticalTabs", true);
+// Bloodhound renders its own #bloodhound-sidebar; disable stock Firefox's
+// revamped vertical-tabs sidebar so it does not initialize duplicate UI/listeners.
+pref("sidebar.revamp", false);
+pref("sidebar.verticalTabs", false);
 pref("bloodhound.sidebar.compactMode", false);
 pref("bloodhound.suspender.normalIdleMs", 1800000);
 pref("bloodhound.suspender.warnIdleMs", 300000);
@@ -57,11 +58,29 @@ pref("browser.promo.focus.enabled", false);
 
 // Startup and memory tuning
 pref("browser.startup.homepage", "chrome://bloodhound/content/bloodhound-newtab.html");
+pref("browser.newtab.preload", false);
 pref("browser.newtabpage.activity-stream.feeds.topsites", false);
 pref("browser.newtabpage.activity-stream.default.sites", "");
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");
+pref("browser.region.network.url", "");
+pref("extensions.getAddons.cache.enabled", false);
+pref("extensions.systemAddon.update.enabled", false);
+pref("app.update.auto", false);
+pref("browser.contentblocking.report.lockwise.enabled", false);
+pref("browser.contentblocking.report.monitor.enabled", false);
+pref("browser.contentblocking.report.proxy.enabled", false);
+pref("browser.translations.enable", false);
+pref("browser.places.interactions.enabled", false);
+pref("browser.shopping.experience2023.enabled", false);
+pref("browser.tabs.firefox-view", false);
+pref("browser.profiles.enabled", false);
+pref("browser.urlbar.quicksuggest.enabled", false);
+pref("browser.urlbar.merino.enabled", false);
+pref("browser.newtabpage.activity-stream.asrouter.userprefs.cfr.addons", false);
+pref("browser.newtabpage.activity-stream.asrouter.userprefs.cfr.features", false);
+pref("dom.ipc.processPrelaunch.fission.number", 1);
 pref("browser.sessionstore.interval", 60000);
 pref("browser.cache.disk.smart_size.enabled", false);
 pref("browser.cache.disk.capacity", 262144);

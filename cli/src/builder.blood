@@ -157,8 +157,39 @@ pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMod
     let prefs_dst = path_join(pref_dir, "bloodhound-prefs.js")
     copy_file_atomic(prefs_src, prefs_dst)?
 
+    // Remove Firefox's stock Assets.car so macOS renders Bloodhound's firefox.icns.
+    let assets_car = path_join(app_path, "Contents/Resources/Assets.car")
+    let has_assets_car = std.sys.Fs.exists(assets_car) catch { e => fail BuilderError.Io { path: assets_car.clone(), message: e.kind.message() } }
+    if has_assets_car {
+        std.sys.Fs.remove(assets_car) catch { e => fail BuilderError.Io { path: assets_car, message: e.kind.message() } }
+    }
+
     if mode == cli.config.BuildMode.Release {
         run_inherit("codesign", ["--force", "--deep", "-s", "-", app_path.clone()], root)?
+    }
+}
+
+priv fn sync_branding_sources(root: str, vendor: str) needs { std.sys.Fs, std.sys.Process } fails { BuilderError } {
+    let unofficial_root = path_join(vendor, "browser/branding/unofficial")
+    let dst_root = path_join(vendor, "browser/branding/bloodhound")
+    let dst_exists = std.sys.Fs.exists(dst_root) catch { e => fail BuilderError.Io { path: dst_root.clone(), message: e.kind.message() } }
+    if !dst_exists {
+        run_inherit("cp", ["-R", unofficial_root, dst_root.clone()], root)?
+    }
+
+    let files = [
+        "configure.sh",
+        "firefox.icns",
+        "locales/en-US/brand.ftl",
+        "locales/en-US/brand.properties",
+        "content/about-logo.svg",
+        "content/about-wordmark.svg",
+        "content/firefox-wordmark.svg",
+    ]
+    for rel in files {
+        let src = path_join(path_join(root, "branding"), rel)
+        let dst = path_join(dst_root, rel)
+        copy_file_atomic(src, dst)?
     }
 }
 
@@ -397,6 +428,7 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     }
 
     sync_chrome_sources(root, vendor)?
+    sync_branding_sources(root, vendor)?
 
     let mozconfig = cli.config.load_and_render_mozconfig(root, mode, cli.config.DEFAULT_TARGET) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
     let mozconfig_path = path_join(vendor, "mozconfig")

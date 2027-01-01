@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bloodhound Browser — Brand &amp; House Style Board</title>
+  <link rel="icon" type="image/svg+xml" href="../../assets/brand/bloodhound-logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bh-bg-canvas);
+      color: var(--bh-text-primary);
+      font-family: var(--bh-font-sans);
+      font-size: var(--bh-text-base);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      transition: background var(--bh-duration-base) var(--bh-ease-out),
+                  color var(--bh-duration-base) var(--bh-ease-out);
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px 96px;
+    }
+
+    /* Top Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: color-mix(in srgb, var(--bh-bg-canvas) 86%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--bh-border-subtle);
+      margin-bottom: 48px;
+    }
+    .header-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-lockup h1 {
+      font-family: var(--bh-font-display);
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+    }
+    .badge {
+      font-family: var(--bh-font-mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: var(--bh-radius-xs);
+      background: var(--bh-crimson-soft);
+      color: var(--bh-accent);
+      border: 1px solid var(--bh-crimson-border);
+      letter-spacing: 0.02em;
+    }
+
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bh-bg-surface);
+      color: var(--bh-text-primary);
+      border: 1px solid var(--bh-border-strong);
+      border-radius: var(--bh-radius-sm);
+      padding: 7px 12px;
+      font-family: var(--bh-font-mono);
+      font-size: 12px;
+      cursor: pointer;
+      transition: background var(--bh-duration-fast) var(--bh-ease-out),
+                  border-color var(--bh-duration-fast) var(--bh-ease-out);
+    }
+    .theme-toggle:hover {
+      background: var(--bh-bg-elevated);
+      border-color: var(--bh-accent);
+    }
+
+    /* Sections */
+    section {
+      margin-bottom: 64px;
+    }
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--bh-border-subtle);
+    }
+    .section-head h2 {
+      font-family: var(--bh-font-display);
+      font-size: 1.35rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .section-head span {
+      font-family: var(--bh-font-mono);
+      font-size: 12px;
+      color: var(--bh-text-secondary);
+    }
+
+    /* Hero */
+    .hero {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 32px;
+      align-items: center;
+      margin-bottom: 64px;
+    }
+    @media (max-width: 780px) {
+      .hero { grid-template-columns: 1fr; }
+    }
+    .hero-title {
+      font-family: var(--bh-font-display);
+      font-size: clamp(2rem, 4vw, 2.75rem);
+      font-weight: 600;
+      letter-spacing: -0.035em;
+      line-height: 1.1;
+      margin-bottom: 16px;
+    }
+    .hero-title em {
+      font-style: normal;
+      color: var(--bh-accent);
+    }
+    .hero-sub {
+      color: var(--bh-text-secondary);
+      max-width: 52ch;
+      margin-bottom: 24px;
+    }
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .meta-pill {
+      font-family: var(--bh-font-mono);
+      font-size: 12px;
+      color: var(--bh-text-secondary);
+      background: var(--bh-bg-chrome);
+      border: 1px solid var(--bh-border-subtle);
+      padding: 6px 10px;
+      border-radius: var(--bh-radius-xs);
+    }
+    .meta-pill strong {
+      color: var(--bh-text-primary);
+      font-weight: 500;
+    }
+
+    .hero-card {
+      background: var(--bh-bg-chrome);
+      border: 1px solid var(--bh-border-subtle);
+      border-radius: var(--bh-radius-lg);
+      padding: 36px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+    }
+
+    /* Logo Grid */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--bh-bg-chrome);
+      border: 1px solid var(--bh-border-subtle);
+      border-radius: var(--bh-radius-md);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .card-preview {
+      height: 150px;
+      border-radius: var(--bh-radius-sm);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--bh-border-subtle);
+    }
+    .preview-dark { background: #0D0E12; color: #F4F4F6; }
+    .preview-light { background: #FFFFFF; color: #111318; }
+    .preview-crimson { background: #D91F3E; color: #FFFFFF; }
+    .card h3 {
+      font-family: var(--bh-font-display);
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    .card p {
+      font-size: 13px;
+      color: var(--bh-text-secondary);
+    }
+
+    /* Scale Strip */
+    .scale-strip {
+      margin-top: 16px;
+      background: var(--bh-bg-chrome);
+      border: 1px solid var(--bh-border-subtle);
+      border-radius: var(--bh-radius-md);
+      padding: 24px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-around;
+      flex-wrap: wrap;
+      gap: 24px;
+    }
+    .scale-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .scale-item span {
+      font-family: var(--bh-font-mono);
+      font-size: 11px;
+      color: var(--bh-text-secondary);
+    }
+
+    /* Color Swatches */
+    .swatch-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 12px;
+    }
+    .swatch {
+      background: var(--bh-bg-chrome);
+      border: 1px solid var(--bh-border-subtle);
+      border-radius: var(--bh-radius-md);
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform var(--bh-duration-fast) var(--bh-ease-out),
+                  border-color var(--bh-duration-fast) var(--bh-ease-out);
+      text-align: left;
+      color: inherit;
+      font: inherit;
+    }
+    .swatch:hover {
+      transform: translateY(-2px);
+      border-color: var(--bh-accent);
+    }
+    .swatch-color {
+      height: 76px;
+      width: 100%;
+      border-bottom: 1px solid var(--bh-border-subtle);
+    }
+    .swatch-meta {
+      padding: 12px;
+    }
+    .swatch-name {
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 2px;
+    }
+    .swatch-hex {
+      font-family: var(--bh-font-mono);
+      font-size: 12px;
+      color: var(--bh-text-secondary);
+    }
+
+    /* Typography Specimen */
+    .type-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .type-sample-display {
+      font-family: var(--bh-font-display);
+      font-size: 2rem;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+    }
+    .type-sample-sans {
+      font-family: var(--bh-font-sans);
+      font-size: 1rem;
+      line-height: 1.6;
+    }
+    .type-sample-mono {
+      font-family: var(--bh-font-mono);
+      font-size: 0.875rem;
+      line-height: 1.65;
+      color: var(--bh-text-secondary);
+    }
+    .type-sample-mono strong {
+      color: var(--bh-accent);
+      font-weight: 500;
+    }
+
+    /* Mock Bloodhound Browser Chrome */
+    .browser-window {
+      border-radius: var(--bh-radius-lg);
+      border: 1px solid var(--bh-border-strong);
+      overflow: hidden;
+      background: var(--bh-bg-canvas);
+      box-shadow: var(--bh-shadow-window);
+    }
+    .browser-tabs {
+      background: var(--bh-bg-chrome);
+      padding: 10px 12px 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid var(--bh-border-subtle);
+    }
+    .win-dots {
+      display: flex;
+      gap: 7px;
+      margin-right: 10px;
+      padding-bottom: 10px;
+    }
+    .win-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--bh-border-strong);
+    }
+    .tab {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      font-size: 12.5px;
+      border-radius: 8px 8px 0 0;
+      color: var(--bh-text-secondary);
+      cursor: default;
+      position: relative;
+      max-width: 210px;
+    }
+    .tab.active {
+      background: var(--bh-bg-surface);
+      color: var(--bh-text-primary);
+      border: 1px solid var(--bh-border-subtle);
+      border-bottom: none;
+    }
+    .tab.active::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 10px;
+      right: 10px;
+      height: 2px;
+      background: var(--bh-accent);
+      border-radius: 0 0 2px 2px;
+    }
+    .browser-toolbar {
+      background: var(--bh-bg-surface);
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid var(--bh-border-subtle);
+    }
+    .nav-btns {
+      display: flex;
+      gap: 4px;
+      color: var(--bh-text-secondary);
+      font-family: var(--bh-font-mono);
+      font-size: 13px;
+    }
+    .nav-btn {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border-radius: var(--bh-radius-xs);
+    }
+    .nav-btn:hover { background: var(--bh-bg-elevated); }
+    .url-bar {
+      flex: 1;
+      background: var(--bh-bg-canvas);
+      border: 1px solid var(--bh-border-subtle);
+      border-radius: var(--bh-radius-sm);
+      padding: 6px 12px;
+      font-family: var(--bh-font-mono);
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .url-text {
+      color: var(--bh-text-secondary);
+    }
+    .url-text strong {
+      color: var(--bh-text-primary);
+      font-weight: 500;
+    }
+    .blood-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--bh-font-mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: var(--bh-radius-xs);
+      background: var(--bh-crimson-soft);
+      color: var(--bh-accent);
+      border: 1px solid var(--bh-crimson-border);
+      white-space: nowrap;
+    }
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--bh-accent);
+    }
+    .browser-viewport {
+      padding: 56px 24px 64px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 24px;
+      background: var(--bh-bg-canvas);
+    }
+    .vp-search {
+      width: 100%;
+      max-width: 520px;
+      background: var(--bh-bg-chrome);
+      border: 1px solid var(--bh-border-strong);
+      border-radius: var(--bh-radius-md);
+      padding: 13px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--bh-text-secondary);
+      font-size: 14px;
+    }
+    .vp-kbd {
+      font-family: var(--bh-font-mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--bh-bg-surface);
+      border: 1px solid var(--bh-border-subtle);
+    }
+    .vp-stats {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+    }
+    .vp-stat {
+      background: var(--bh-bg-chrome);
+      border: 1px solid var(--bh-border-subtle);
+      border-radius: var(--bh-radius-sm);
+      padding: 12px 18px;
+      min-width: 150px;
+      text-align: left;
+    }
+    .vp-stat-label {
+      font-size: 11px;
+      font-family: var(--bh-font-mono);
+      color: var(--bh-text-secondary);
+      margin-bottom: 4px;
+    }
+    .vp-stat-val {
+      font-family: var(--bh-font-display);
+      font-size: 1.2rem;
+      font-weight: 600;
+    }
+    .vp-stat-val span { color: var(--bh-accent); }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: var(--bh-obsidian-800);
+      color: var(--bh-zinc-100);
+      border: 1px solid var(--bh-crimson-border);
+      padding: 10px 14px;
+      border-radius: var(--bh-radius-sm);
+      font-family: var(--bh-font-mono);
+      font-size: 12px;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: all 160ms var(--bh-ease-out);
+      z-index: 50;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand-lockup">
+        <img src="../../assets/brand/bloodhound-app-icon.svg" alt="Bloodhound" width="28" height="28" />
+        <h1>Bloodhound</h1>
+        <span class="badge">HOUSE STYLE v1.0</span>
+      </div>
+      <button class="theme-toggle" id="themeBtn" type="button">
+        <span id="themeLabel">Theme: Dark (Obsidian)</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <div class="hero">
+      <div>
+        <h2 class="hero-title">Precision Instrument.<br />Powered by <em>Blood</em>.</h2>
+        <p class="hero-sub">
+          A stripped-down, high-velocity visual identity for Bloodhound—anchored by a razor-sharp negative-space crimson mark, obsidian surfaces, and zero visual bloat.
+        </p>
+        <div class="meta-strip">
+          <div class="meta-pill">Engine <strong>Firefox / Gecko</strong></div>
+          <div class="meta-pill">Core <strong>Blood (cdylib)</strong></div>
+          <div class="meta-pill">Accent <strong>#D91F3E</strong></div>
+          <div class="meta-pill">Grid <strong>4px Swiss</strong></div>
+        </div>
+      </div>
+      <div class="hero-card">
+        <img src="../../assets/brand/bloodhound-app-icon.svg" alt="Bloodhound Primary Mark" width="160" height="160" />
+        <span style="font-family: var(--bh-font-mono); font-size: 12px; color: var(--bh-text-secondary);">
+          Negative-Space Crimson Squircle · 512×512 SVG
+        </span>
+      </div>
+    </div>
+
+    <!-- 01 Logo System -->
+    <section>
+      <div class="section-head">
+        <h2>01 · Logo System &amp; Scale Test</h2>
+        <span>assets/bloodhound-*.svg</span>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-preview preview-dark">
+            <img src="../../assets/brand/bloodhound-app-icon.svg" alt="App Icon Dark" width="96" height="96" />
+          </div>
+          <h3>Primary App Icon</h3>
+          <p>Crimson squircle with obsidian cutout. Default for desktop docks, launchers, and dark surfaces.</p>
+        </div>
+        <div class="card">
+          <div class="card-preview preview-light">
+            <img src="../../assets/brand/bloodhound-logo.svg" alt="Transparent Cutout Light" width="96" height="96" />
+          </div>
+          <h3>Transparent Negative Space</h3>
+          <p>True SVG mask cutout lets light or tinted backgrounds breathe through the hound silhouette.</p>
+        </div>
+        <div class="card">
+          <div class="card-preview preview-dark">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="84" height="84" style="color: #F4F4F6;">
+              <defs>
+                <mask id="inline-mono">
+                  <rect x="0" y="0" width="512" height="512" fill="#FFFFFF"/>
+                  <path d="M 0 348 L 174 218 L 114 126 L 236 176 L 314 190 L 338 224 L 434 248 Q 446 252 440 266 L 408 308 Q 396 322 378 322 L 262 322 L 178 512 L 0 512 Z" fill="#000000"/>
+                </mask>
+              </defs>
+              <rect x="16" y="16" width="480" height="480" rx="112" ry="112" fill="currentColor" mask="url(#inline-mono)"/>
+            </svg>
+          </div>
+          <h3>Monochrome Mark</h3>
+          <p>Single-color <code>currentColor</code> glyph for toolbars, watermarks, and single-ink print.</p>
+        </div>
+      </div>
+
+      <div class="scale-strip" aria-label="Icon scale legibility test">
+        <div class="scale-item">
+          <img src="../../assets/brand/bloodhound-app-icon.svg" alt="128px" width="128" height="128" />
+          <span>128px · App Store</span>
+        </div>
+        <div class="scale-item">
+          <img src="../../assets/brand/bloodhound-app-icon.svg" alt="64px" width="64" height="64" />
+          <span>64px · Dock</span>
+        </div>
+        <div class="scale-item">
+          <img src="../../assets/brand/bloodhound-app-icon.svg" alt="32px" width="32" height="32" />
+          <span>32px · Taskbar</span>
+        </div>
+        <div class="scale-item">
+          <img src="../../assets/brand/bloodhound-app-icon.svg" alt="24px" width="24" height="24" />
+          <span>24px · Toolbar</span>
+        </div>
+        <div class="scale-item">
+          <img src="../../assets/brand/bloodhound-app-icon.svg" alt="16px" width="16" height="16" />
+          <span>16px · Favicon</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 Color System -->
+    <section>
+      <div class="section-head">
+        <h2>02 · Color System</h2>
+        <span>Click any swatch to copy hex</span>
+      </div>
+      <div class="swatch-grid">
+        <button class="swatch" data-copy="#D91F3E">
+          <div class="swatch-color" style="background: #D91F3E;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Crimson 500</div>
+            <div class="swatch-hex">#D91F3E · Primary</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#F03656">
+          <div class="swatch-color" style="background: #F03656;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Crimson 400</div>
+            <div class="swatch-hex">#F03656 · Dark Hover</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#B81430">
+          <div class="swatch-color" style="background: #B81430;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Crimson 600</div>
+            <div class="swatch-hex">#B81430 · Light Hover</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#0D0E12">
+          <div class="swatch-color" style="background: #0D0E12;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Obsidian 900</div>
+            <div class="swatch-hex">#0D0E12 · Dark Canvas</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#13151B">
+          <div class="swatch-color" style="background: #13151B;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Obsidian 850</div>
+            <div class="swatch-hex">#13151B · Dark Chrome</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#1A1D25">
+          <div class="swatch-color" style="background: #1A1D25;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Obsidian 800</div>
+            <div class="swatch-hex">#1A1D25 · Active Tab</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#8E95A8">
+          <div class="swatch-color" style="background: #8E95A8;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Zinc 400</div>
+            <div class="swatch-hex">#8E95A8 · Muted Text</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#F4F4F6">
+          <div class="swatch-color" style="background: #F4F4F6;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Zinc 100</div>
+            <div class="swatch-hex">#F4F4F6 · Dark Text</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#F7F7F9">
+          <div class="swatch-color" style="background: #F7F7F9;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Paper 50</div>
+            <div class="swatch-hex">#F7F7F9 · Light Chrome</div>
+          </div>
+        </button>
+        <button class="swatch" data-copy="#111318">
+          <div class="swatch-color" style="background: #111318;"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Ink 900</div>
+            <div class="swatch-hex">#111318 · Light Text</div>
+          </div>
+        </button>
+      </div>
+    </section>
+
+    <!-- 03 Typography -->
+    <section>
+      <div class="section-head">
+        <h2>03 · Typography</h2>
+        <span>Space Grotesk · Inter · JetBrains Mono</span>
+      </div>
+      <div class="type-grid">
+        <div class="card">
+          <span class="badge" style="width: fit-content;">DISPLAY · SPACE GROTESK</span>
+          <div class="type-sample-display">Bloodhound 1.0<br />Zero Overhead.</div>
+          <p>Used for the wordmark, hero display headlines, and top-level settings headers at <code>-0.03em</code> tracking.</p>
+        </div>
+        <div class="card">
+          <span class="badge" style="width: fit-content;">UI CHROME · INTER</span>
+          <div class="type-sample-sans">
+            Clean, neutral legibility across compact tabs, menus, bookmarks, and preferences at 12px–15px.
+          </div>
+          <p>Regular 400 for body copy, Medium 500 for active tabs and interactive labels.</p>
+        </div>
+        <div class="card">
+          <span class="badge" style="width: fit-content;">TELEMETRY · JETBRAINS MONO</span>
+          <div class="type-sample-mono">
+            https://<strong>bloodhound.dev</strong>/docs<br />
+            blood.core: <strong>4.2ms</strong> · heap: <strong>118 MB</strong><br />
+            ⌘L focus · ⌘K command palette
+          </div>
+          <p>Reserved for URL bars, keyboard shortcuts, and live <code>Blood</code> runtime telemetry.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 Live Browser Chrome Preview -->
+    <section>
+      <div class="section-head">
+        <h2>04 · Browser Chrome Preview</h2>
+        <span>Toggle Dark / Light theme above to inspect both modes</span>
+      </div>
+
+      <div class="browser-window">
+        <div class="browser-tabs">
+          <div class="win-dots">
+            <span class="win-dot"></span>
+            <span class="win-dot"></span>
+            <span class="win-dot"></span>
+          </div>
+          <div class="tab active">
+            <img src="../../assets/brand/bloodhound-app-icon.svg" alt="" width="14" height="14" />
+            <span>New Tab — Bloodhound</span>
+          </div>
+          <div class="tab">
+            <span>Blood Language Spec</span>
+          </div>
+          <div class="tab">
+            <span>Gecko Profiler · 60fps</span>
+          </div>
+        </div>
+
+        <div class="browser-toolbar">
+          <div class="nav-btns">
+            <span class="nav-btn">←</span>
+            <span class="nav-btn">→</span>
+            <span class="nav-btn">↻</span>
+          </div>
+          <div class="url-bar">
+            <span class="url-text">about:<strong>bloodhound</strong></span>
+            <span class="blood-pill">
+              <span class="pulse-dot"></span>
+              blood · 118 MB · 4.2ms
+            </span>
+          </div>
+        </div>
+
+        <div class="browser-viewport">
+          <img src="../../assets/brand/bloodhound-app-icon.svg" alt="Bloodhound" width="56" height="56" />
+          <div class="vp-search">
+            <span>Search or enter address…</span>
+            <span class="vp-kbd">⌘ K</span>
+          </div>
+          <div class="vp-stats">
+            <div class="vp-stat">
+              <div class="vp-stat-label">COLD START</div>
+              <div class="vp-stat-val"><span>142</span> ms</div>
+            </div>
+            <div class="vp-stat">
+              <div class="vp-stat-label">MEMORY FOOTPRINT</div>
+              <div class="vp-stat-val"><span>118</span> MB</div>
+            </div>
+            <div class="vp-stat">
+              <div class="vp-stat-label">SUSPENDED TABS</div>
+              <div class="vp-stat-val"><span>14</span> idle</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 GitHub README Banners -->
+    <section>
+      <div class="section-head">
+        <h2>05 · GitHub README Banners</h2>
+        <span>1280×360 SVG · Dark &amp; Light Mode</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 20px;">
+        <div class="card">
+          <h3>Dark Mode Banner</h3>
+          <img src="../../assets/brand/bloodhound-readme-banner-dark.svg" alt="Bloodhound GitHub README Banner (Dark)" style="width: 100%; height: auto; border-radius: 10px;" />
+        </div>
+        <div class="card">
+          <h3>Light Mode Banner</h3>
+          <img src="../../assets/brand/bloodhound-readme-banner-light.svg" alt="Bloodhound GitHub README Banner (Light)" style="width: 100%; height: auto; border-radius: 10px;" />
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast">Copied</div>
+
+  <script>
+    const root = document.documentElement;
+    const themeBtn = document.getElementById('themeBtn');
+    const themeLabel = document.getElementById('themeLabel');
+    const toast = document.getElementById('toast');
+    let toastTimer;
+
+    themeBtn.addEventListener('click', () => {
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      themeLabel.textContent = next === 'dark' ? 'Theme: Dark (Obsidian)' : 'Theme: Light (Alabaster)';
+    });
+
+    document.querySelectorAll('.swatch').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const val = btn.dataset.copy;
+        try { await navigator.clipboard.writeText(val); } catch {}
+        toast.textContent = `Copied ${val}`;
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove('show'), 1500);
+      });
+    });
+  </script>
+</body>
+</html>

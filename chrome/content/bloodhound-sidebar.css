@@ -110,7 +110,7 @@
  * Frameless Zen-like Chrome: Hide Firefox's Top Toolbox & Stock Sidebar
  * ========================================================================== */
 
-:root:has(#bloodhound-sidebar) {
+:root[data-bloodhound="true"] {
   background-color: var(--bh-bg-canvas) !important;
   --chrome-content-separator-color: transparent !important;
   --toolbar-bgcolor: var(--bh-bg-chrome) !important;
@@ -118,8 +118,8 @@
   --lwt-accent-color: var(--bh-bg-chrome) !important;
 }
 
-:root:has(#bloodhound-sidebar) #navigator-toolbox,
-:root:has(#bloodhound-sidebar) :is(#TabsToolbar, #nav-bar, #PersonalToolbar, #sidebar-container, #sidebar-launcher-splitter, #sidebar-splitter) {
+:root[data-bloodhound="true"] #navigator-toolbox,
+:root[data-bloodhound="true"] :is(#TabsToolbar, #nav-bar, #PersonalToolbar, #sidebar-container, #sidebar-launcher-splitter, #sidebar-splitter) {
   display: none !important;
   visibility: collapse !important;
   height: 0 !important;
@@ -131,9 +131,9 @@
   border: 0 !important;
 }
 
-:root:has(#bloodhound-sidebar) #browser,
-:root:has(#bloodhound-sidebar) #appcontent,
-:root:has(#bloodhound-sidebar) #tabbrowser-tabbox {
+:root[data-bloodhound="true"] #browser,
+:root[data-bloodhound="true"] #appcontent,
+:root[data-bloodhound="true"] #tabbrowser-tabbox {
   background-color: var(--bh-bg-canvas) !important;
   border: 0 !important;
 }
@@ -186,11 +186,14 @@
   transition: transform var(--bh-duration-base) var(--bh-ease-out);
   border-inline-end: 1px solid var(--bh-border-strong);
   box-shadow: var(--bh-shadow-popover);
+  pointer-events: none;
+  will-change: transform;
 }
 
 #bloodhound-sidebar[data-mode="compact"][data-revealed="true"],
 #bloodhound-sidebar[data-mode="compact"][data-popup-open="true"] {
   transform: translateX(0);
+  pointer-events: auto;
 }
 
 /* ==========================================================================
@@ -266,12 +269,23 @@
   color: var(--bh-text-primary);
 }
 
+#bloodhound-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 #bloodhound-nav-slot,
 #bloodhound-extensions-slot {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+#bloodhound-extensions-slot {
+  margin-inline-start: auto;
+  justify-content: flex-end;
 }
 
 #bloodhound-nav-slot:empty,
