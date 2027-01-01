@@ -7,3 +7,5 @@ profiles/
 *.o
 *.a
 .DS_Store
+.superpowers/
+docs/superpowers/
