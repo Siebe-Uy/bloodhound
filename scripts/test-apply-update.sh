@@ -60,16 +60,22 @@ printf 'original\n' > "$TARGET_APP3/Contents/MacOS/version.txt"
 printf 'staged\n' > "$STAGED_APP3/Contents/MacOS/version.txt"
 chmod 555 "$STAGING_DIR3"
 
-if BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" "999999" "$TARGET_APP3" "$STAGED_APP3" "$STAGING_DIR3" 2>/dev/null; then
+if touch "$STAGING_DIR3/.ro-probe" 2>/dev/null; then
+  rm -f "$STAGING_DIR3/.ro-probe"
   chmod 755 "$STAGING_DIR3"
-  echo "FAIL: expected non-zero exit when staged app move fails" >&2
-  exit 1
-fi
-chmod 755 "$STAGING_DIR3"
-ACTUAL3=$(cat "$TARGET_APP3/Contents/MacOS/version.txt")
-if [ "$ACTUAL3" != "original" ]; then
-  echo "FAIL: backup was not restored on mid-swap failure, got '$ACTUAL3'" >&2
-  exit 1
+  echo "SKIP: read-only staging rollback test (filesystem/UID ignores chmod 555)"
+else
+  if BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" "999999" "$TARGET_APP3" "$STAGED_APP3" "$STAGING_DIR3" 2>/dev/null; then
+    [ -d "$STAGING_DIR3" ] && chmod 755 "$STAGING_DIR3"
+    echo "FAIL: expected non-zero exit when staged app move fails" >&2
+    exit 1
+  fi
+  [ -d "$STAGING_DIR3" ] && chmod 755 "$STAGING_DIR3"
+  ACTUAL3=$(cat "$TARGET_APP3/Contents/MacOS/version.txt")
+  if [ "$ACTUAL3" != "original" ]; then
+    echo "FAIL: backup was not restored on mid-swap failure, got '$ACTUAL3'" >&2
+    exit 1
+  fi
 fi
 
 # 3. Test invalid non-.app target rejected

@@ -69,15 +69,21 @@ printf 'staged\n' > "$STAGED_DIR2/version.txt"
 touch "$STAGED_DIR2/bloodhound"
 chmod 555 "$STAGING_DIR2"
 
-if BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" --dir "999999" "$TARGET_DIR2" "$STAGED_DIR2" "$STAGING_DIR2" 2>/dev/null; then
+if touch "$STAGING_DIR2/.ro-probe" 2>/dev/null; then
+  rm -f "$STAGING_DIR2/.ro-probe"
   chmod 755 "$STAGING_DIR2"
-  echo "FAIL: expected non-zero exit on read-only staging dir" >&2
-  exit 1
-fi
-chmod 755 "$STAGING_DIR2"
-if [ "$(cat "$TARGET_DIR2/version.txt")" != "keep" ]; then
-  echo "FAIL: target dir not preserved on swap failure" >&2
-  exit 1
+  echo "SKIP: read-only staging rollback test (filesystem/UID ignores chmod 555)"
+else
+  if BLOODHOUND_SKIP_RELAUNCH=1 sh "$SWAP_SCRIPT" --dir "999999" "$TARGET_DIR2" "$STAGED_DIR2" "$STAGING_DIR2" 2>/dev/null; then
+    [ -d "$STAGING_DIR2" ] && chmod 755 "$STAGING_DIR2"
+    echo "FAIL: expected non-zero exit on read-only staging dir" >&2
+    exit 1
+  fi
+  [ -d "$STAGING_DIR2" ] && chmod 755 "$STAGING_DIR2"
+  if [ "$(cat "$TARGET_DIR2/version.txt")" != "keep" ]; then
+    echo "FAIL: target dir not preserved on swap failure" >&2
+    exit 1
+  fi
 fi
 
 echo "PASS: bloodhound-apply-update-linux.sh tests"
