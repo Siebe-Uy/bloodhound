@@ -2,3 +2,5 @@
 
 MOZ_APP_DISPLAYNAME=Bloodhound
 MOZ_MACBUNDLE_ID=bloodhound
+MOZ_APP_PROFILE=Bloodhound
+MOZ_APP_REMOTINGNAME=bloodhound

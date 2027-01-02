@@ -36,8 +36,8 @@ Section "Install"
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\bloodhound.exe"
     CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\bloodhound.exe"
   ${Else}
-    CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\firefox.exe"
-    CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\firefox.exe"
+    CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\firefox.exe" '--override "$INSTDIR\override.ini"'
+    CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\firefox.exe" '--override "$INSTDIR\override.ini"'
   ${EndIf}
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"

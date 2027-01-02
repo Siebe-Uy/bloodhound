@@ -1,4 +1,4 @@
-bloodhound_version = "0.2.0"
+bloodhound_version = "0.2.1"
 blood_version = "0.0.30"
 # Tag v0.0.30; `blood --version` reports: blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)
 blood_commit = "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"

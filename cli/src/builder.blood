@@ -186,7 +186,20 @@ pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMod
     let version_dst = path_join(pref_dir, "bloodhound-version.js")
     std.sys.Fs.write_atomic(version_dst, std.bytes.of_str(version_js).view_of()) catch { e => fail BuilderError.Io { path: version_dst, message: e.kind.message() } }
 
+    let override_src = path_join(root, "config/override.ini")
+    let override_dst = path_join(res_dir, "override.ini")
+    copy_file_atomic(override_src, override_dst)?
+
     if is_macos {
+        let launcher_src = path_join(root, "core/csrc/macos_launcher.c")
+        let launcher_dst = path_join(bin_dir, "bloodhound")
+        run_inherit("clang", ["-O2", "-Wall", "-Wextra", launcher_src, "-o", launcher_dst.clone()], root)?
+        run_inherit("chmod", ["755", launcher_dst.clone()], root)?
+        run_inherit("codesign", ["--force", "-s", "-", launcher_dst], root)?
+
+        let info_plist = path_join(app_path, "Contents/Info.plist")
+        run_inherit("/usr/libexec/PlistBuddy", ["-c", "Set :CFBundleExecutable bloodhound", info_plist], root)?
+
         let swap_src = path_join(root, "scripts/bloodhound-apply-update.sh")
         let swap_dst = path_join(res_dir, "bloodhound-apply-update.sh")
         copy_file_atomic(swap_src, swap_dst)?
@@ -203,6 +216,11 @@ pub fn install_bundle_assets(root: str, app_path: str, mode: cli.config.BuildMod
             run_inherit("codesign", ["--force", "--deep", "-s", "-", app_path.clone()], root)?
         }
     } else if platform.os == cli.config.HostOs.Linux {
+        let launcher_dst = path_join(bin_dir, "bloodhound")
+        let wrapper = "#!/bin/sh\nHERE=\"$$(dirname \"$$(readlink -f \"$$0\")\")\"\nfor arg in \"$$@\"; do\n  case \"$$arg\" in\n    --override|-override) exec \"$$HERE/firefox\" \"$$@\" ;;\n  esac\ndone\nif [ -f \"$$HERE/override.ini\" ]; then\n  exec \"$$HERE/firefox\" --override \"$$HERE/override.ini\" \"$$@\"\nfi\nexec \"$$HERE/firefox\" \"$$@\"\n"
+        std.sys.Fs.write_atomic(launcher_dst.clone(), std.bytes.of_str(wrapper).view_of()) catch { e => fail BuilderError.Io { path: launcher_dst.clone(), message: e.kind.message() } }
+        run_inherit("chmod", ["755", launcher_dst], root)?
+
         let swap_src = path_join(root, "scripts/bloodhound-apply-update-linux.sh")
         let swap_dst = path_join(res_dir, "bloodhound-apply-update-linux.sh")
         copy_file_atomic(swap_src, swap_dst)?
