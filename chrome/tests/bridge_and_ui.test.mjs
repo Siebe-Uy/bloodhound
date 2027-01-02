@@ -1871,8 +1871,9 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(extSlot.parentNode, navSlot.parentNode);
     assert.equal(navSlot.children.length, 3);
     assert.equal(urlbarSlot.children[0], urlbar);
-    assert.equal(extSlot.children[0], unifiedBtn);
-    assert.equal(extSlot.children[1], ublockBtn);
+    assert.equal(extSlot.getAttribute("context"), "toolbar-context-menu");
+    assert.equal(extSlot.children[0], ublockBtn);
+    assert.equal(extSlot.children[1], unifiedBtn);
     // Unpinned extension stays inside #unified-extensions-area / #unified-extensions-panel
     assert.equal(unifiedArea.children.length, 1);
     assert.equal(unifiedArea.children[0], unpinnedBtn);
@@ -1893,14 +1894,57 @@ describe("bloodhound-sidebar controller", () => {
         disconnected = true;
       }
     }
-    const stop = observeExtensionToolbarWidgets(doc, { MutationObserverImpl: FakeObserver });
+    const cuiListeners = [];
+    const fakeCUI = {
+      AREA_NAVBAR: "nav-bar",
+      AREA_ADDONS: "unified-extensions-area",
+      addListener(l) {
+        cuiListeners.push(l);
+      },
+      removeListener(l) {
+        const idx = cuiListeners.indexOf(l);
+        if (idx >= 0) {
+          cuiListeners.splice(idx, 1);
+        }
+      },
+    };
+    const stop = observeExtensionToolbarWidgets(doc, {
+      MutationObserverImpl: FakeObserver,
+      CustomizableUI: fakeCUI,
+    });
     assert.deepEqual(observedTargets, [navTarget]);
+    assert.equal(cuiListeners.length, 1);
+
     const darkReaderBtn = new FakeElement("toolbarbutton", "addon_darkreader_org-browser-action");
+    darkReaderBtn.setAttribute("cui-areatype", "toolbar");
     navTarget.appendChild(darkReaderBtn);
     observerCb([{ addedNodes: [darkReaderBtn] }]);
-    assert.equal(extSlot.children[2], darkReaderBtn);
+    // Newly installed/pinned extension sits to the left of #unified-extensions-button
+    assert.equal(extSlot.children[0], ublockBtn);
+    assert.equal(extSlot.children[1], darkReaderBtn);
+    assert.equal(extSlot.children[2], unifiedBtn);
+
+    // Unpinning moves extension out of #bloodhound-extensions-slot and into #unified-extensions-area
+    const origGetById = doc.getElementById.bind(doc);
+    doc.getElementById = (id) =>
+      id === "addon_darkreader_org-browser-action" ? darkReaderBtn : origGetById(id);
+    cuiListeners[0].onWidgetAdded("addon_darkreader_org-browser-action", "unified-extensions-area");
+    assert.equal(darkReaderBtn.parentNode, unifiedArea);
+    assert.equal(darkReaderBtn.getAttribute("cui-areatype"), "panel");
+    assert.equal(extSlot.children.includes(darkReaderBtn), false);
+
+    // Re-pinning puts it back before #unified-extensions-button
+    cuiListeners[0].onWidgetAdded("addon_darkreader_org-browser-action", "nav-bar");
+    assert.equal(darkReaderBtn.parentNode, extSlot);
+    assert.equal(extSlot.children[extSlot.children.length - 1], unifiedBtn);
+
+    // Removing from nav-bar strips it from extSlot
+    cuiListeners[0].onWidgetRemoved("addon_darkreader_org-browser-action", "nav-bar");
+    assert.equal(extSlot.children.includes(darkReaderBtn), false);
+
     stop();
     assert.equal(disconnected, true);
+    assert.equal(cuiListeners.length, 0);
   });
 
   it("skips closing tabs and handles empty usercontextid attribute in collectSidebarSections", () => {

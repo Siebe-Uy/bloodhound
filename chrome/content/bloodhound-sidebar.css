@@ -299,6 +299,39 @@
   justify-content: flex-end;
 }
 
+#bloodhound-extensions-slot #unified-extensions-button {
+  order: 999;
+}
+
+#bloodhound-extensions-slot toolbaritem.unified-extensions-item,
+#bloodhound-extensions-slot toolbaritem[widget-type="extension"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  max-width: 28px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  flex: 0 0 auto !important;
+}
+
+#bloodhound-extensions-slot .unified-extensions-item-row-wrapper {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 28px !important;
+  height: 28px !important;
+  flex: 0 0 auto !important;
+}
+
+#bloodhound-extensions-slot .unified-extensions-item-menu-button,
+#bloodhound-extensions-slot .unified-extensions-item-contents,
+#bloodhound-extensions-slot unified-extensions-item-messagebar-wrapper {
+  display: none !important;
+}
+
 #bloodhound-nav-slot:empty,
 #bloodhound-extensions-slot:empty,
 #bloodhound-essentials:empty,

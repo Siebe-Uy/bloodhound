@@ -1625,6 +1625,27 @@ export function isExtensionToolbarWidget(node) {
   );
 }
 
+function insertExtensionWidget(extSlot, node) {
+  if (!extSlot || !node) {
+    return;
+  }
+  const doc = extSlot.ownerDocument ?? globalThis.document ?? null;
+  const unifiedExtBtn =
+    Array.from(extSlot.children ?? []).find((child) => child?.id === "unified-extensions-button") ??
+    doc?.getElementById?.("unified-extensions-button") ??
+    null;
+  if (
+    unifiedExtBtn &&
+    unifiedExtBtn !== node &&
+    unifiedExtBtn.parentNode === extSlot &&
+    typeof extSlot.insertBefore === "function"
+  ) {
+    extSlot.insertBefore(node, unifiedExtBtn);
+  } else {
+    extSlot.appendChild(node);
+  }
+}
+
 function moveExtensionWidgets(source, extSlot) {
   if (!source || !extSlot) {
     return 0;
@@ -1633,11 +1654,40 @@ function moveExtensionWidgets(source, extSlot) {
   const children = Array.from(source.children ?? []);
   for (const child of children) {
     if (child.parentNode !== extSlot && isExtensionToolbarWidget(child)) {
-      extSlot.appendChild(child);
+      insertExtensionWidget(extSlot, child);
       moved += 1;
     }
   }
   return moved;
+}
+
+function stripExtensionToolbarStyling(node) {
+  if (!node) {
+    return;
+  }
+  node.removeAttribute?.("cui-areatype");
+  const actionBtn = node.querySelector?.(".unified-extensions-item-action-button") ?? null;
+  const menuBtn = node.querySelector?.(".unified-extensions-item-menu-button") ?? null;
+  actionBtn?.classList?.remove?.("toolbarbutton-1");
+  menuBtn?.classList?.remove?.("toolbarbutton-1");
+  actionBtn?.classList?.add?.("subviewbutton");
+  menuBtn?.classList?.add?.("subviewbutton");
+}
+
+function resolveCustomizableUI() {
+  if (globalThis.CustomizableUI) {
+    return globalThis.CustomizableUI;
+  }
+  if (typeof globalThis.ChromeUtils?.importESModule === "function") {
+    try {
+      return globalThis.ChromeUtils.importESModule(
+        "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs"
+      ).CustomizableUI;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function mountSingleToolbarSlots(doc) {
@@ -1726,6 +1776,9 @@ export function mountSingleToolbarSlots(doc) {
     urlbarSlot.appendChild(urlbarContainer);
   }
   const unifiedExtBtn = doc.getElementById("unified-extensions-button");
+  if (extSlot) {
+    extSlot.setAttribute?.("context", "toolbar-context-menu");
+  }
   if (extSlot && unifiedExtBtn && unifiedExtBtn.parentNode !== extSlot) {
     extSlot.appendChild(unifiedExtBtn);
   }
@@ -1734,7 +1787,10 @@ export function mountSingleToolbarSlots(doc) {
   }
 }
 
-export function observeExtensionToolbarWidgets(doc, { MutationObserverImpl } = {}) {
+export function observeExtensionToolbarWidgets(
+  doc,
+  { MutationObserverImpl, CustomizableUI } = {}
+) {
   const Observer = MutationObserverImpl ?? globalThis.MutationObserver ?? null;
   const extSlot = doc?.getElementById?.("bloodhound-extensions-slot");
   const navTarget = doc?.getElementById?.("nav-bar-customization-target");
@@ -1745,13 +1801,67 @@ export function observeExtensionToolbarWidgets(doc, { MutationObserverImpl } = {
     for (const mutation of mutations ?? []) {
       for (const node of mutation.addedNodes ?? []) {
         if (node.parentNode !== extSlot && isExtensionToolbarWidget(node)) {
-          extSlot.appendChild(node);
+          insertExtensionWidget(extSlot, node);
         }
       }
     }
   });
   observer.observe(navTarget, { childList: true });
-  return () => observer.disconnect();
+
+  const cui = CustomizableUI ?? resolveCustomizableUI();
+  let cuiListener = null;
+  if (cui && typeof cui.addListener === "function") {
+    const areaNavbar = cui.AREA_NAVBAR ?? "nav-bar";
+    const areaAddons = cui.AREA_ADDONS ?? "unified-extensions-area";
+    cuiListener = {
+      onWidgetRemoved(widgetId, area) {
+        if (area !== areaNavbar) {
+          return;
+        }
+        const node = doc.getElementById?.(widgetId) ?? null;
+        if (node && node.parentNode === extSlot && isExtensionToolbarWidget(node)) {
+          stripExtensionToolbarStyling(node);
+          if (typeof node.remove === "function") {
+            node.remove();
+          } else {
+            extSlot.removeChild?.(node);
+          }
+        }
+      },
+      onWidgetAdded(widgetId, area) {
+        const node = doc.getElementById?.(widgetId) ?? null;
+        if (!node || !isExtensionToolbarWidget(node)) {
+          return;
+        }
+        if (area === areaNavbar) {
+          if (node.parentNode !== extSlot) {
+            insertExtensionWidget(extSlot, node);
+          }
+        } else if (area === areaAddons) {
+          if (node.parentNode === extSlot) {
+            stripExtensionToolbarStyling(node);
+            node.setAttribute?.("cui-areatype", "panel");
+            const unifiedArea = doc.getElementById?.("unified-extensions-area") ?? null;
+            if (unifiedArea && unifiedArea !== node.parentNode) {
+              unifiedArea.appendChild?.(node);
+            } else if (typeof node.remove === "function") {
+              node.remove();
+            } else {
+              extSlot.removeChild?.(node);
+            }
+          }
+        }
+      },
+    };
+    cui.addListener(cuiListener);
+  }
+
+  return () => {
+    observer.disconnect();
+    if (cui && cuiListener && typeof cui.removeListener === "function") {
+      cui.removeListener(cuiListener);
+    }
+  };
 }
 
 export function wireWindowLifecycle({
