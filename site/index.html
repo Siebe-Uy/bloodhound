@@ -60,7 +60,7 @@
       <header id="top" class="hero">
         <div class="hero-kicker">
           <span class="status-dot" aria-hidden="true"></span>
-          <span data-release-version>v0.1.0 · Firefox 162.0.3 · Blood v0.0.30</span>
+          <span data-release-version>v0.2.0 · Firefox 162.0.3 · Blood v0.0.30</span>
         </div>
 
         <h1 class="hero-title">
@@ -159,7 +159,7 @@
           <p class="rail-kicker">02 / INTERFACE</p>
           <h2 id="preview-heading" class="rail-title">Chrome that disappears.</h2>
           <p class="rail-copy">
-            Stock top toolbars are gone. Navigation, URL bar, Essentials, container workspaces, and vertical tabs live inside one <code class="inline-code">240px</code> hairline sidebar. Click tabs, wake suspended ones, open <kbd>Cmd+K</kbd>, or drag the split divider.
+            Stock top toolbars are gone. Navigation, URL bar, Essentials, collapsible tab folders, drag-and-drop tabs with favicons, container workspaces, and a <code class="inline-code">52px</code> collapsed icon rail live inside one <code class="inline-code">240px</code> hairline sidebar. Click tabs, wake suspended ones, open <kbd>Cmd+K</kbd>, or drag the split divider.
           </p>
           <div class="rail-controls">
             <button type="button" class="mini-btn" data-cmdk-open>Open <kbd>Cmd+K</kbd></button>
@@ -276,7 +276,7 @@
           <p class="rail-kicker">03 / BLOOD CORE</p>
           <h2 id="core-heading" class="rail-title">Zero-GC native core.</h2>
           <p class="rail-copy">
-            State, binary persistence, memory-pressure tab suspension, and fuzzy search compile into <code class="inline-code">libbloodhound.dylib</code> and load in-process via <code class="inline-code">ctypes.sys.mjs</code>—15 C ABI symbols, zero garbage collection pauses, zero C++ patches to Gecko.
+            Workspaces, collapsible folders, atomic binary persistence (<code class="inline-code">BHND v2</code>), memory-pressure tab suspension, and fuzzy search compile into <code class="inline-code">libbloodhound.dylib</code> and load in-process via <code class="inline-code">ctypes.sys.mjs</code>—23 C ABI v1 symbols, zero garbage collection pauses, zero C++ patches to Gecko.
           </p>
           <a href="https://github.com/Siebe-Uy/bloodhound/blob/main/docs/architecture.md" class="rail-link" target="_blank" rel="noopener noreferrer">Architecture &amp; C ABI v1 ↗</a>
         </div>
@@ -323,8 +323,8 @@
 
             <pre class="code-panel" data-code-panel="codec" hidden><code><span class="c-kw">namespace</span> core.codec
 
-<span class="c-kw">pub const</span> MAGIC: [u8; 4]       = [0x42, 0x48, 0x4E, 0x44]  <span class="c-note">// "BHND" v1 binary snapshot</span>
-<span class="c-kw">pub const</span> SCHEMA_VERSION: u16  = 1
+<span class="c-kw">pub const</span> MAGIC: [u8; 4]       = [0x42, 0x48, 0x4E, 0x44]  <span class="c-note">// "BHND" v2 binary snapshot (v1 compat)</span>
+<span class="c-kw">pub const</span> SCHEMA_VERSION: u16  = 2
 <span class="c-kw">priv const</span> CRC32_POLY: u32     = <mark class="ink-stamp">0xEDB88320</mark>
 
 <span class="c-kw">pub enum</span> CodecError {
@@ -369,7 +369,7 @@ Bloodhound.app (Stripped Firefox 162.0.3 Runtime)
                 <li>Crash Reporter &amp; background ping daemons</li>
                 <li>Pocket, Sponsored Tiles &amp; Sponsored Stories</li>
                 <li>Firefox Studies &amp; Normandy experiments</li>
-                <li>Generative AI sidebar &amp; chatbot widgets</li>
+                <li>Generative AI widgets &amp; AI Controls (blocked by default)</li>
                 <li>Mozilla background auto-updater</li>
                 <li>EME / Widevine DRM modules</li>
               </ul>
@@ -405,6 +405,9 @@ Bloodhound.app (Stripped Firefox 162.0.3 Runtime)
             <p class="shortcuts-title">Shortcuts</p>
             <div class="shortcut-row"><kbd>Cmd+T</kbd><span>Floating search / new tab</span></div>
             <div class="shortcut-row"><kbd>Cmd+K</kbd><span>Blood fuzzy switcher</span></div>
+            <div class="shortcut-row"><kbd>Cmd+1–9</kbd><span>Switch workspace</span></div>
+            <div class="shortcut-row"><kbd>Cmd+Shift+C</kbd><span>Copy active URL</span></div>
+            <div class="shortcut-row"><kbd>Cmd+Alt+B</kbd><span>Collapsed icon rail</span></div>
             <div class="shortcut-row"><kbd>Cmd+Alt+S</kbd><span>Auto-hide sidebar</span></div>
           </div>
         </div>
@@ -458,7 +461,7 @@ Bloodhound.app (Stripped Firefox 162.0.3 Runtime)
             <article class="platform-card" data-platform-card="windows">
               <div class="platform-head">
                 <h3>Windows</h3>
-                <span class="arch-badge">x86_64 · arm64</span>
+                <span class="arch-badge">x86_64</span>
               </div>
               <p class="platform-desc">Per-user NSIS installer or portable zip with atomic self-updates.</p>
               <div class="platform-links">

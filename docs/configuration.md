@@ -12,7 +12,9 @@ All Bloodhound preferences can be tuned live in `about:config` or changed in `co
 
 | Preference | Default | Description |
 | :--- | :--- | :--- |
-| `bloodhound.sidebar.compactMode` | `false` | Start with the sidebar collapsed into compact auto-hide mode (toggle anytime with `Cmd+Alt+S` or the toolbar button). |
+| `bloodhound.sidebar.compactMode` | `false` | Start with the sidebar collapsed into compact auto-hide mode (toggle anytime with `Cmd/Ctrl+Alt+S` or the toolbar button). |
+| `bloodhound.sidebar.collapsedMode` | `false` | Start with the sidebar in the `52px` icon-only rail mode (toggle anytime with `Cmd/Ctrl+Alt+B`; restored automatically when exiting compact mode). |
+| `browser.tabs.closeWindowWithLastTab` | `false` | Keep the browser window open (opening a fresh Bloodhound New Tab) when closing the last tab. |
 | `bloodhound.suspender.normalIdleMs` | `1800000` (30 min) | Idle duration before discarding background tabs under normal macOS memory pressure. |
 | `bloodhound.suspender.warnIdleMs` | `300000` (5 min) | Idle duration cutoff when macOS reports `WARN` memory pressure or RSS exceeds the 2 GiB soft limit. |
 | `bloodhound.suspender.criticalIdleMs` | `60000` (1 min) | Idle duration cutoff under `CRITICAL` macOS memory pressure. |
@@ -35,7 +37,7 @@ Visit `about:policies` inside Bloodhound to inspect active enterprise policies.
 ### Disabled by Default
 - **Telemetry & Studies:** `DisableTelemetry`, `DisableFirefoxStudies`, health report uploads, ping-centre, Normandy, and experiment loaders.
 - **Pocket & Sponsored Content:** `FirefoxHome.Pocket`, `FirefoxHome.TopSites`, `FirefoxHome.SponsoredTopSites`, `FirefoxHome.SponsoredPocket`, `FirefoxHome.Highlights`, `FirefoxHome.Snippets`, `extensions.pocket.enabled`, and URL bar quick-suggest ads.
-- **Generative AI & Promotional Nudges:** `GenerativeAI` (`Enabled`, `Chatbot`, `LinkPreviews`, `TabGroups`), `browser.ml.*`, extension/feature recommendations, Firefox Labs, VPN/Focus promos, and onboarding tours.
+- **Generative AI & Promotional Nudges:** `GenerativeAI` (`Enabled`, `Chatbot`, `LinkPreviews`, `TabGroups`), all Firefox AI Controls (`browser.ai.control.* = "blocked"`), `browser.ml.*`, `extensions.ml.enabled = false`, `browser.smartwindow.enabled = false`, extension/feature recommendations, Firefox Labs, VPN/Focus promos, and onboarding tours.
 - **Compile-Time Release Stripping (`config/mozconfig.release.tmpl`):** `--disable-crashreporter`, `--disable-updater`, `--disable-eme` (Widevine DRM), `MOZ_TELEMETRY_REPORTING=`, plus `-O3` and thin LTO targeting `aarch64-apple-darwin`.
 
 ### Intentionally Preserved

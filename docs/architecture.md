@@ -20,8 +20,9 @@ Desktop Gecko does not provide a supported embeddable C library with Firefox Web
 ### `SessionStore` Sidecar
 Firefox's native `SessionStore` continues to own tab URLs, back/forward navigation stacks, form state, and `browser.sessions` extension compatibility. `libbloodhound.dylib` acts as a fast sidecar owning Bloodhound metadata:
 - Workspace catalog (`id`, `name`, `icon`, `color`, Firefox `user_context_id`)
-- Per-window tab membership, titles/URLs for search, activity timestamps, and flags
-- Global Essentials and per-workspace pinned tabs
+- Per-workspace collapsible Tab Folders (`id`, `workspace_id`, `name`, `collapsed`)
+- Per-window tab membership, folder membership (`folder_id`), titles/URLs for search, activity timestamps, and flags
+- Global Essentials (single-instance across windows with lazy reopen) and per-workspace pinned tabs
 - Flat horizontal Split View groups (`1..=4` panes and normalized ratios)
 
 Tabs link across restarts using a stable key stored via `SessionStore.setCustomTabValue(tab, "bloodhound-tab-key", key)` (with `setTabValue` fallback for mocks). On startup, `BloodhoundWorkspaces.reconcileWindowTabs()` re-binds restored tabs into `libbloodhound`; unknown or pre-Bloodhound tabs safely attach to the default workspace (`Personal`) rather than being hidden or dropped.
@@ -34,11 +35,11 @@ Tabs link across restarts using a stable key stored via `SessionStore.setCustomT
 `core/src/codec.blood` serializes `CoreState` into `<profile_dir>/bloodhound-state.bin`:
 
 ```text
-[4B magic "BHND"][2B schema version LE (1)][4B payload_len LE][4B IEEE CRC32 LE][payload]
+[4B magic "BHND"][2B schema version LE (2)][4B payload_len LE][4B IEEE CRC32 LE][payload]
 ```
 
 - Writes go to `bloodhound-state.bin.tmp`, sync via `std.sys.Fs.sync(fd, .Stable)`, close, and atomically rename into place.
-- Decodes validate magic bytes, schema version, CRC32 checksum, minimum wire byte counts per collection (preventing allocation amplification), UTF-8 validity, and semantic invariants (`workspaces` non-empty, valid `default_workspace_id`, `SplitGroup` pane counts in `2..=4`, finite positive ratios, monotonic `next_*_id`).
+- Decodes accept both `v1` (migrating cleanly with `folders = []`, `next_folder_id = 1`, `tab.folder_id = 0`) and `v2`, validating magic bytes, schema version, CRC32 checksum, minimum wire byte counts per collection (preventing allocation amplification), UTF-8 validity, and semantic invariants (`workspaces` non-empty, valid `default_workspace_id`, valid folder/workspace/tab references, `SplitGroup` pane counts in `2..=4`, finite positive ratios, monotonic `next_*_id`).
 - Any `CodecError` on `bh_init` cleanly falls back to `CoreState.new()` without crashing Firefox or losing restored tabs.
 
 ---
@@ -66,7 +67,7 @@ Effective idle cutoffs tighten automatically under `warn` / `critical` pressure 
 
 ## 4. Zero-Allocation Fuzzy Search
 
-`core/src/search.blood` streams both `query` and `target` in a single UTF-8-safe pass using `std.text.decode_char_bounded` with inline ASCII case folding—enforced at zero heap allocations by a Blood `@budget(max_heap_allocs: 0)` test. Matches score start-of-string (`+20`), word boundaries (`+12`), consecutive characters (`+8`), and gap penalties (`-1`), ranking open tabs, workspaces, and essentials deterministically.
+`core/src/search.blood` streams both `query` and `target` in a single UTF-8-safe pass using `std.text.decode_char_bounded` with inline ASCII case folding—enforced at zero heap allocations by a Blood `@budget(max_heap_allocs: 0)` test. Matches score start-of-string (`+20`), word boundaries (`+12`), consecutive characters (`+8`), and gap penalties (`-1`), ranking open tabs, folders, workspaces, and essentials deterministically.
 
 ---
 
@@ -74,24 +75,32 @@ Effective idle cutoffs tighten automatically under `warn` / `critical` pressure 
 
 `libbloodhound.dylib` is compiled via `blood build core --emit cdylib --emit-header build/bloodhound.h -o build/libbloodhound.dylib` and loaded exclusively by privileged chrome (`chrome/modules/BloodhoundBridge.sys.mjs`). State instances live in `std.hot` behind opaque `u64` handles.
 
-### Exported Symbols (15)
+### Exported Symbols (23 — Strictly Additive on ABI v1)
 
 | Symbol | Signature | Behavior |
 | :--- | :--- | :--- |
 | `bh_abi_version` | `uint32_t (void)` | Returns `1`; checked immediately after `ctypes.open` (fail-soft on mismatch). |
-| `bh_init` | `uint64_t (const char *profile_dir)` | Loads `bloodhound-state.bin` (or clean default state) and returns opaque handle (`0` on fatal error). |
+| `bh_init` | `uint64_t (const char *profile_dir)` | Loads `bloodhound-state.bin` (v1 or v2, or clean default state) and returns opaque handle (`0` on fatal error). |
 | `bh_destroy` | `void (uint64_t handle)` | Drops handle (`0`/invalid is a safe no-op). |
-| `bh_state_save` | `int32_t (uint64_t handle)` | Atomically saves `bloodhound-state.bin`. |
+| `bh_state_save` | `int32_t (uint64_t handle)` | Atomically saves `bloodhound-state.bin` (`BHND v2`). |
 | `bh_workspace_create` | `int32_t (uint64_t h, const char *name, const char *icon, const char *color, uint32_t cid, uint64_t *out_id)` | Creates a container-backed workspace. |
 | `bh_workspace_set_container` | `int32_t (uint64_t h, uint64_t ws_id, uint32_t cid)` | Persists a rebound Firefox `userContextId` for an existing workspace. |
 | `bh_workspace_list_json` | `uint8_t *(uint64_t h)` | Returns JSON array of workspaces (caller frees with `bh_str_free`). |
 | `bh_workspace_switch_json` | `uint8_t *(uint64_t h, uint64_t win_id, uint64_t ws_id)` | Switches window's active workspace and returns `{"window_id","workspace_id","tab_keys"}`. |
-| `bh_tab_upsert` | `int32_t (uint64_t h, uint64_t win_id, uint64_t ws_id, uint32_t cid, const char *key, const char *title, const char *url, uint64_t now_ms, uint32_t flags)` | Inserts or updates a tab (`ws_id == 0` reconciles via container/default; `now_ms == 0` preserves existing `last_active_ms`). |
+| `bh_tab_upsert` | `int32_t (uint64_t h, uint64_t win_id, uint64_t ws_id, uint32_t cid, const char *key, const char *title, const char *url, uint64_t now_ms, uint32_t flags)` | Inserts or updates a tab (`ws_id == 0` reconciles via container/default; `now_ms == 0` preserves existing `last_active_ms`; pinning/essentializing clears `folder_id`). |
 | `bh_tab_close` | `int32_t (uint64_t h, const char *key)` | Removes tab and prunes it from any referencing `SplitGroup`. |
 | `bh_essential_set` | `int32_t (uint64_t h, const char *key, const char *title, const char *url, uint32_t cid, uint32_t enabled)` | Adds (`enabled != 0`) or removes (`enabled == 0`) a global Essential. |
+| `bh_essential_list_json` | `uint8_t *(uint64_t h)` | Returns JSON array of persisted Essentials (`id`, `key`, `title`, `url`, `user_context_id`). |
+| `bh_folder_create` | `int32_t (uint64_t h, uint64_t ws_id, const char *name, uint64_t *out_id)` | Creates a per-workspace tab folder and writes its `id` to `out_id`. |
+| `bh_folder_rename` | `int32_t (uint64_t h, uint64_t folder_id, const char *name)` | Renames an existing folder. |
+| `bh_folder_set_collapsed` | `int32_t (uint64_t h, uint64_t folder_id, uint32_t collapsed)` | Persists a folder's collapsed (`!= 0`) or expanded (`0`) state. |
+| `bh_folder_delete` | `int32_t (uint64_t h, uint64_t folder_id)` | Deletes a folder and ungroups its member tabs (`folder_id = 0`) without closing them. |
+| `bh_folder_list_json` | `uint8_t *(uint64_t h, uint64_t ws_id)` | Returns JSON array of folders for `ws_id` (`0` returns folders across all workspaces). |
+| `bh_tab_set_folder` | `int32_t (uint64_t h, const char *key, uint64_t folder_id)` | Assigns a tab to a same-workspace folder (`0` ungroups the tab). |
+| `bh_tab_folders_json` | `uint8_t *(uint64_t h, uint64_t ws_id)` | Returns JSON object mapping `{"<tab_key>": <folder_id>}` for grouped tabs in `ws_id` (`0` = all). |
 | `bh_split_mutate` | `int32_t (uint64_t h, uint64_t win_id, uint64_t ws_id, const char *op_json)` | Executes `create` (returns positive `split_id`), `add`, `remove`, `resize`, or `dissolve`. |
 | `bh_suspender_poll_json` | `uint8_t *(uint64_t h, uint64_t now_ms, uint64_t normal_ms, uint64_t warn_ms, uint64_t critical_ms)` | Returns JSON array of tab keys eligible for discard (oldest-first). |
-| `bh_search_json` | `uint8_t *(uint64_t h, const char *query, uint64_t limit)` | Returns JSON array of ranked `{"kind","id_or_key","title","subtitle","score"}` hits. |
+| `bh_search_json` | `uint8_t *(uint64_t h, const char *query, uint64_t limit)` | Returns JSON array of ranked `{"kind","id_or_key","title","subtitle","score"}` hits (`tab`, `folder`, `workspace`, `essential`). |
 | `bh_str_free` | `void (uint8_t *ptr)` | Frees heap strings returned by `bh_*_json` (`NULL` is a safe no-op). |
 
 ### Error Codes & `flags_bitmask`
