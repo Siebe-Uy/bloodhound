@@ -259,6 +259,12 @@ test('SEO: site/robots.txt, site/sitemap.xml, and site/CNAME exist and reference
   const sitemap = fs.readFileSync(path.join(SITE_DIR, 'sitemap.xml'), 'utf8');
   assert.match(sitemap, /<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
   assert.match(sitemap, /<loc>https:\/\/getbloodhound\.dev\/<\/loc>/);
+
+  const html = fs.readFileSync(path.join(SITE_DIR, 'index.html'), 'utf8');
+  assert.match(html, /<title>Bloodhound Browser — A lean Firefox-based browser powered by Blood<\/title>/);
+  assert.match(html, /<meta name="description" content="Bloodhound is a lean, non-Chromium desktop browser built on Firefox and powered by the Blood systems language\.">/);
+  assert.match(html, /<link rel="canonical" href="https:\/\/getbloodhound\.dev\/">/);
+  assert.doesNotMatch(html, /noindex/i, 'site/index.html must not contain a noindex meta tag');
 });
 
 
