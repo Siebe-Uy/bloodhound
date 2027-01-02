@@ -3405,6 +3405,7 @@ describe("bloodhound-sidebar controller", () => {
     const ctrl = createSidebarController({
       document: doc,
       window: new FakeElement("window"),
+      onReorderTab: () => {},
     });
 
     ctrl.renderTabList(
@@ -3782,6 +3783,190 @@ describe("bloodhound-sidebar controller", () => {
       win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "KeyP", key: "π" });
       win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "KeyB", key: "∫" });
     });
+    ctrl.destroy();
+  });
+
+  it("auto-expands a collapsed folder when a tab is dropped onto it", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+    const t1 = new FakeElement("tab");
+    t1.label = "Tab 1";
+    t1.pinned = false;
+    t1.linkedBrowser = { currentURI: { spec: "https://one.example" } };
+    sessionStore.setTabValue(t1, TAB_KEY_ATTR, "tab-1");
+
+    const folderCalls = [];
+    const collapsedCalls = [];
+    let saved = 0;
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [{ id: 1, name: "Personal", icon: "home", color: "grey", user_context_id: 0 }],
+      setTabFolder: (key, folderId) => {
+        folderCalls.push({ key, folderId });
+        return { ok: true, code: BH_OK };
+      },
+      setFolderCollapsed: (folderId, collapsed) => {
+        collapsedCalls.push({ folderId, collapsed });
+        return { ok: true, code: BH_OK };
+      },
+      saveState: () => {
+        saved += 1;
+      },
+    };
+    const workspaces = createBloodhoundWorkspaces({ bridge, sessionStore });
+    const gBrowser = { tabs: [t1], selectedTab: t1 };
+    const handlers = createSidebarDragHandlers({
+      workspaces,
+      bridge,
+      gBrowser,
+      windowId: 1,
+      getTabContainerId: () => 0,
+    });
+
+    assert.equal(handlers.onDropTabOnFolder("tab-1", 7), true);
+    assert.deepEqual(folderCalls, [{ key: "tab-1", folderId: 7 }]);
+    assert.deepEqual(collapsedCalls, [{ folderId: 7, collapsed: false }]);
+    assert.equal(saved, 1);
+  });
+
+  it("same-container workspace move shows tab only in target workspace sidebar section", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "home", color: "grey", user_context_id: 0 },
+        { id: 2, name: "Side Project", icon: "code", color: "blue", user_context_id: 0 },
+      ],
+      registerTab: () => ({ ok: true, code: BH_OK }),
+      moveTabToWorkspace: () => ({ ok: true, code: BH_OK }),
+      saveState: () => {},
+    };
+    const workspaces = createBloodhoundWorkspaces({ bridge, sessionStore });
+
+    const tabA = new FakeElement("tab");
+    tabA.label = "Tab A";
+    tabA.userContextId = 0;
+    tabA.linkedBrowser = { currentURI: { spec: "https://a.example" } };
+    sessionStore.setTabValue(tabA, TAB_KEY_ATTR, "tab-a");
+
+    const tabB = new FakeElement("tab");
+    tabB.label = "Tab B";
+    tabB.userContextId = 0;
+    tabB.linkedBrowser = { currentURI: { spec: "https://b.example" } };
+    sessionStore.setTabValue(tabB, TAB_KEY_ATTR, "tab-b");
+
+    const gBrowser = {
+      tabs: [tabA, tabB],
+      selectedTab: tabA,
+      showTab: (t) => {
+        t.hidden = false;
+      },
+      hideTab: (t) => {
+        t.hidden = true;
+      },
+    };
+
+    workspaces.syncTab(tabA, 1);
+    workspaces.syncTab(tabB, 1);
+    const moved = workspaces.moveTabToWorkspace(tabB, 2, 1, gBrowser);
+    assert.equal(moved.ok, true);
+    assert.equal(workspaces.getWorkspaceForTab(tabA), 1);
+    assert.equal(workspaces.getWorkspaceForTab(tabB), 2);
+
+    const ws1 = collectSidebarSections(gBrowser.tabs, 1, {
+      getTabKey: (tab) => workspaces.getTabKey(tab),
+      getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+      getWorkspaceForTab: (tab) => workspaces.getWorkspaceForTab(tab),
+    });
+    const ws2 = collectSidebarSections(gBrowser.tabs, 2, {
+      getTabKey: (tab) => workspaces.getTabKey(tab),
+      getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+      getWorkspaceForTab: (tab) => workspaces.getWorkspaceForTab(tab),
+    });
+
+    assert.deepEqual(
+      ws1.regularTabs.map((t) => t.key),
+      ["tab-a"]
+    );
+    assert.deepEqual(
+      ws2.regularTabs.map((t) => t.key),
+      ["tab-b"]
+    );
+  });
+
+  it("sets data-tab-dragging on #bloodhound-sidebar during dragstart and clears on drop and dragend", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const pinnedEl = new FakeElement("div", "bloodhound-pinned-tabs");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-tab-list": tabListEl,
+      "bloodhound-pinned-tabs": pinnedEl,
+    });
+    let droppedOnPinned = null;
+    const ctrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+      onDropTabOnPinned: (key) => {
+        droppedOnPinned = key;
+      },
+    });
+    ctrl.renderPinnedTabs([]);
+    ctrl.renderTabList([
+      { key: "tab-1", title: "One", url: "https://one.example" },
+    ]);
+
+    const row = tabListEl.children[0];
+    const dt = {
+      data: new Map(),
+      types: [],
+      setData(type, val) {
+        this.data.set(type, val);
+        if (!this.types.includes(type)) {
+          this.types.push(type);
+        }
+      },
+      getData(type) {
+        return this.data.get(type) ?? "";
+      },
+    };
+
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), null);
+    row.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), "true");
+
+    // Clearing on dragend
+    row.dispatchEvent({ type: "dragend" });
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), null);
+
+    // Clearing on drop
+    row.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), "true");
+    pinnedEl.dispatchEvent({
+      type: "drop",
+      dataTransfer: dt,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(droppedOnPinned, "tab-1");
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), null);
     ctrl.destroy();
   });
 });

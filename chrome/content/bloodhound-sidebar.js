@@ -121,8 +121,6 @@ function createTabFaviconElement(doc, item) {
   }
   const img = doc.createElement("img");
   img.className = "bloodhound-tab-favicon";
-  img.setAttribute?.("src", src);
-  img.src = src;
   img.setAttribute?.("alt", "");
   img.setAttribute?.("aria-hidden", "true");
   img.addEventListener?.("error", () => {
@@ -132,6 +130,8 @@ function createTabFaviconElement(doc, item) {
       parent.removeChild(img);
     }
   });
+  img.setAttribute?.("src", src);
+  img.src = src;
   return img;
 }
 
@@ -149,8 +149,6 @@ function createEssentialIconElement(doc, item) {
   }
   const img = doc.createElement("img");
   img.className = "bloodhound-essential-favicon";
-  img.setAttribute?.("src", src);
-  img.src = src;
   img.setAttribute?.("alt", "");
   img.setAttribute?.("aria-hidden", "true");
   img.addEventListener?.("error", () => {
@@ -160,6 +158,8 @@ function createEssentialIconElement(doc, item) {
       parent.removeChild(img);
     }
   });
+  img.setAttribute?.("src", src);
+  img.src = src;
   return img;
 }
 
@@ -305,6 +305,7 @@ export function createSidebarController(deps = {}) {
       activeDragEl.removeAttribute?.("data-dragging");
       activeDragEl = null;
     }
+    el("bloodhound-sidebar")?.removeAttribute?.("data-tab-dragging");
     draggingTabKey = "";
   }
 
@@ -381,6 +382,7 @@ export function createSidebarController(deps = {}) {
       }
       activeDragEl = element;
       element.setAttribute?.("data-dragging", "true");
+      el("bloodhound-sidebar")?.setAttribute?.("data-tab-dragging", "true");
       const dt = evt?.dataTransfer;
       if (dt) {
         try {
@@ -1031,7 +1033,9 @@ export function createSidebarController(deps = {}) {
         row.setAttribute?.("data-audible", String(Boolean(tab.audible)));
         row.setAttribute?.("data-discarded", String(Boolean(tab.discarded)));
         attachDragSource(row, tab.key);
-        attachRowDropTarget(row, tab.key, targetFolderId, reorderHandler);
+        if (typeof reorderHandler === "function") {
+          attachRowDropTarget(row, tab.key, targetFolderId, reorderHandler);
+        }
 
         const selectBtn = doc.createElement("button");
         selectBtn.className = "bloodhound-tab-item";
@@ -1929,10 +1933,15 @@ export function collectSidebarSections(
   {
     getTabKey,
     getWorkspaceForContainer,
+    getWorkspaceForTab,
     getTabContainerId = fallbackGetTabContainerId,
     persistedEssentials = [],
   }
 ) {
+  const resolveTabWorkspace =
+    typeof getWorkspaceForTab === "function"
+      ? getWorkspaceForTab
+      : (t) => getWorkspaceForContainer(getTabContainerId(t));
   const essentials = [];
   const pinned = [];
   const regularTabs = [];
@@ -1963,8 +1972,7 @@ export function collectSidebarSections(
     if (isEssential) {
       essentials.push(entry);
     } else {
-      const cid = getTabContainerId(tab);
-      if (getWorkspaceForContainer(cid) === activeWsId) {
+      if (resolveTabWorkspace(tab) === activeWsId) {
         if (tab.pinned) {
           pinned.push(entry);
         } else {
@@ -2268,6 +2276,7 @@ export function createSidebarDragHandlers({
         gBrowser?.unpinTab?.(sourceTab);
       }
       bridge?.setTabFolder?.(sourceKey, fid);
+      bridge?.setFolderCollapsed?.(fid, false);
       workspaces?.syncTab?.(sourceTab, windowId, {
         nowMs: sourceTab.selected ? Date.now() : 0,
       });
@@ -2524,7 +2533,7 @@ function bootstrapInFirefox() {
           return;
         }
         item.tab.setAttribute?.("data-bloodhound-essential", "true");
-        BloodhoundBridge.setEssential(
+        BloodhoundBridge.setEssential?.(
           item.key,
           item.title || item.tab.label || "",
           item.url || item.tab.linkedBrowser?.currentURI?.spec || "",
@@ -2534,7 +2543,7 @@ function bootstrapInFirefox() {
         workspaces.syncTab(item.tab, windowId, {
           nowMs: item.tab.selected ? Date.now() : 0,
         });
-        BloodhoundBridge.saveState();
+        BloodhoundBridge.saveState?.();
         renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
       };
 
@@ -2557,6 +2566,7 @@ function bootstrapInFirefox() {
         const { essentials, pinned, regularTabs } = collectSidebarSections(tabs, activeId, {
           getTabKey: (tab) => workspaces.getTabKey(tab),
           getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+          getWorkspaceForTab: (tab) => workspaces.getWorkspaceForTab(tab),
           getTabContainerId,
           persistedEssentials,
         });
@@ -2802,6 +2812,7 @@ function bootstrapInFirefox() {
             {
               getTabKey: (tab) => workspaces.getTabKey(tab),
               getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+              getWorkspaceForTab: (tab) => workspaces.getWorkspaceForTab(tab),
               getTabContainerId,
             }
           );

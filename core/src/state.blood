@@ -339,6 +339,9 @@ pub fn CoreState.pin_tab(
     for tab in mut s.tabs {
         if tab.key == key {
             tab.flags.pinned = pinned
+            if pinned {
+                tab.folder_id = 0
+            }
         }
     }
 }
@@ -1077,6 +1080,22 @@ test "essentials pin tab and duplicate guards" {
         .NotFound,
     )
     assert is_state_error(try state.pin_tab("missing", true), .NotFound)
+}
+
+test "pin_tab true clears folder_id invariant" {
+    let state = CoreState.new()
+    let ws = state.default_workspace_id
+    let .Ok(fid) = (try state.create_folder(ws, "Docs")) else {
+        assert false
+        return
+    }
+    assert (try state.register_tab(1, ws, "t1", "Spec", "https://spec.example", 10)).is_ok()
+    assert (try state.set_tab_folder("t1", fid)).is_ok()
+    assert state.tabs[0].folder_id == fid
+
+    assert (try state.pin_tab("t1", true)).is_ok()
+    assert state.tabs[0].flags.pinned
+    assert state.tabs[0].folder_id == 0
 }
 
 test "dissolve_split removes split and allows immediate re-split" {

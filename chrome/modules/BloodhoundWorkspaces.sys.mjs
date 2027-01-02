@@ -213,6 +213,18 @@ export function createBloodhoundWorkspaces(deps = {}) {
       return liveCidToWs.get(userContextId) ?? defaultWorkspaceId;
     },
 
+    getWorkspaceForTab(tab) {
+      if (workspacesById.size === 0) {
+        loadWorkspaces();
+      }
+      const key = manager.getTabKey(tab);
+      return (
+        (key ? tabWorkspaceByKey.get(key) : undefined) ??
+        liveCidToWs.get(getTabContainerId(tab)) ??
+        defaultWorkspaceId
+      );
+    },
+
     getTabKey(tab) {
       return readTabValue(getSS(), tab, TAB_KEY_ATTR);
     },

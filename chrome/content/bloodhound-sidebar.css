@@ -918,6 +918,9 @@
 #bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-pin,
 #bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-split,
 #bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-close,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-pinned-tab-promote,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-pinned-tab-unpin,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-essential-remove,
 #bloodhound-sidebar[data-mode="collapsed"] .bloodhound-new-folder-button {
   display: none;
 }
@@ -942,13 +945,15 @@
   border-inline-start: 1px solid var(--bh-border-subtle);
 }
 
-#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-children .bloodhound-tab-row {
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-row,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-pinned-tab-row {
   width: 100%;
   justify-content: center;
   padding-inline-end: 0;
 }
 
-#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-folder-children .bloodhound-tab-item {
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-tab-item,
+#bloodhound-sidebar[data-mode="collapsed"] .bloodhound-pinned-tab-item {
   justify-content: center;
   padding: 0;
 }
@@ -1267,14 +1272,26 @@
   opacity: 0.45;
 }
 
+#bloodhound-sidebar[data-tab-dragging="true"] #bloodhound-essentials:empty {
+  display: grid;
+  min-height: 36px;
+  border: 1px dashed var(--bh-border-strong);
+  border-radius: var(--bh-radius-sm);
+}
+
+#bloodhound-sidebar[data-tab-dragging="true"] #bloodhound-pinned-tabs:empty {
+  display: flex;
+  min-height: 32px;
+  border: 1px dashed var(--bh-border-strong);
+  border-radius: var(--bh-radius-sm);
+}
+
 #bloodhound-sidebar [data-drop-position="before"] {
-  border-top: 2px solid var(--bh-accent);
-  box-sizing: border-box;
+  box-shadow: inset 0 2px 0 0 var(--bh-accent);
 }
 
 #bloodhound-sidebar [data-drop-position="after"] {
-  border-bottom: 2px solid var(--bh-accent);
-  box-sizing: border-box;
+  box-shadow: inset 0 -2px 0 0 var(--bh-accent);
 }
 
 #bloodhound-sidebar [data-drop-target="true"] {
@@ -1292,7 +1309,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 5px 10px;
+  padding: 4px 12px;
   border: 1px solid var(--bh-border-strong);
   border-radius: var(--bh-radius-sm);
   background: var(--bh-bg-elevated);
