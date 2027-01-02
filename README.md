@@ -14,8 +14,16 @@
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/building.md">Building &amp; CLI</a> ·
   <a href="docs/configuration.md">Configuration</a> ·
-  <a href="DESIGN.md">Design System</a>
+  <a href="DESIGN.md">Design System</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
+
+<!-- DEMO VIDEO / GIF: Drop a 20–30s recording here (e.g. GitHub drag-and-drop MP4 URL or assets/demo.gif)
+     showing: single-toolbar sidebar, Workspace switching, 4-pane Split View, and Activity Monitor RAM (20 tabs open vs. suspended).
+<p align="center">
+  <img alt="Bloodhound Browser Demo" src="assets/demo.gif" width="100%" />
+</p>
+-->
 
 ---
 
@@ -146,3 +154,4 @@ node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
 - [Building, CLI & Patch Workflow](docs/building.md) — Toolchain setup, artifact vs. release builds, `bloodhound` commands, and rebasing patches.
 - [Configuration & Hardening](docs/configuration.md) — Preferences, enterprise policies, suspender tuning, and theming.
 - [Design System](DESIGN.md) & [Brand Tokens](docs/brand/tokens.css) — Color scales, typography, spacing, and visual rules.
+- [Contributing Guide](CONTRIBUTING.md) — ~9-second artifact dev builds (no 60-minute Firefox C++ compile), test commands, and patch workflow.
