@@ -864,8 +864,8 @@ kbd {
 }
 
 .bh-workspaces {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   gap: 4px;
   padding-top: 8px;
   border-top: 1px solid var(--bh-border-subtle);
@@ -875,13 +875,16 @@ kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
   gap: 5px;
   height: 28px;
-  padding: 0 6px;
+  padding: 0 5px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--bh-radius-sm);
   font-size: 11px;
+  white-space: nowrap;
   color: var(--bh-text-secondary);
   cursor: pointer;
   transition: background var(--bh-fast) var(--bh-ease-out), color var(--bh-fast) var(--bh-ease-out);
@@ -897,6 +900,7 @@ kbd {
 .ws-dot {
   width: 6px;
   height: 6px;
+  flex-shrink: 0;
   border-radius: 50%;
 }
 
