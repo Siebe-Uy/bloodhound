@@ -38,6 +38,9 @@ import {
   observeExtensionToolbarWidgets,
   openEssentialItem,
   removeEssentialItem,
+  BLOODHOUND_ICON_DATA_URI,
+  BLOODHOUND_NEWTAB_URL,
+  promptBloodhoundText,
   resolveFaviconUrl,
   wireWindowLifecycle,
 } from "../content/bloodhound-sidebar.js";
@@ -2404,9 +2407,47 @@ describe("bloodhound-sidebar controller", () => {
       resolveFaviconUrl({ url: "http://localhost:3000" }),
       "page-icon:http://localhost:3000"
     );
-    assert.equal(resolveFaviconUrl({ url: "about:newtab" }), "");
-    assert.equal(resolveFaviconUrl({ url: "chrome://bloodhound/content/bloodhound-newtab.html" }), "");
+    assert.equal(resolveFaviconUrl({ url: "about:newtab" }), BLOODHOUND_ICON_DATA_URI);
+    assert.equal(resolveFaviconUrl({ url: BLOODHOUND_NEWTAB_URL }), BLOODHOUND_ICON_DATA_URI);
+    assert.equal(
+      resolveFaviconUrl({
+        icon: "chrome://branding/content/icon32.png",
+        url: "about:preferences",
+      }),
+      BLOODHOUND_ICON_DATA_URI
+    );
+    assert.equal(resolveFaviconUrl({ url: "about:blank" }), "");
     assert.equal(resolveFaviconUrl(null), "");
+  });
+
+  it("promptBloodhoundText uses Services.prompt with custom dialog title instead of window.prompt", () => {
+    const calls = [];
+    const promptService = {
+      prompt(win, title, text, valueObj) {
+        calls.push({ win, title, text, initial: valueObj.value });
+        valueObj.value = "Design Docs";
+        return true;
+      },
+    };
+    const fakeWin = {
+      prompt() {
+        throw new Error("window.prompt should not be called when Services.prompt is available");
+      },
+    };
+    const result = promptBloodhoundText("New Folder", "Folder name:", "", {
+      promptService,
+      window: fakeWin,
+    });
+    assert.equal(result, "Design Docs");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].title, "New Folder");
+    assert.equal(calls[0].text, "Folder name:");
+
+    const cancelled = promptBloodhoundText("Rename Folder", "Folder name:", "Old", {
+      promptService: { prompt: () => false },
+      window: fakeWin,
+    });
+    assert.equal(cancelled, null);
   });
 
   it("collectSidebarSections extracts tab.image and merges unloaded persisted Essentials", () => {
@@ -2566,7 +2607,7 @@ describe("bloodhound-sidebar controller", () => {
     ctrl.renderTabList(
       [
         { key: "t1", title: "Docs", url: "https://docs.example", icon: "" },
-        { key: "t2", title: "New Tab", url: "about:newtab", icon: "" },
+        { key: "t2", title: "Blank", url: "about:blank", icon: "" },
       ],
       { activeKey: "t1" }
     );

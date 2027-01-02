@@ -93,15 +93,40 @@ function normalizePopupKey(popupId) {
 
 export const BLOODHOUND_NEWTAB_URL = "chrome://bloodhound/content/bloodhound-newtab.html";
 
+export const BLOODHOUND_ICON_DATA_URI =
+  "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20512%20512%22%3E%3Cdefs%3E%3CclipPath%20id%3D%22c%22%3E%3Crect%20x%3D%2216%22%20y%3D%2216%22%20width%3D%22480%22%20height%3D%22480%22%20rx%3D%22112%22%20ry%3D%22112%22%2F%3E%3C%2FclipPath%3E%3C%2Fdefs%3E%3Cg%20clip-path%3D%22url(%23c)%22%3E%3Crect%20x%3D%2216%22%20y%3D%2216%22%20width%3D%22480%22%20height%3D%22480%22%20fill%3D%22%23D91F3E%22%2F%3E%3Cpath%20d%3D%22M0%20348L174%20218L114%20126L236%20176L314%20190L338%20224L434%20248Q446%20252%20440%20266L408%20308Q396%20322%20378%20322L262%20322L178%20512L0%20512Z%22%20fill%3D%22%230D0E12%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E";
+
+export function promptBloodhoundText(title, message, defaultValue = "", deps = {}) {
+  const promptSvc = deps.promptService ?? globalThis.Services?.prompt ?? null;
+  const win = deps.window ?? globalThis.window ?? null;
+  if (promptSvc && typeof promptSvc.prompt === "function") {
+    const input = { value: String(defaultValue ?? "") };
+    const accepted = promptSvc.prompt(win, title, message, input, null, {});
+    return accepted ? String(input.value ?? "") : null;
+  }
+  if (typeof win?.prompt === "function") {
+    return win.prompt(message, defaultValue);
+  }
+  return null;
+}
+
 export function resolveFaviconUrl(item) {
   if (!item) {
     return "";
   }
+  const url = String(item.url || "").trim();
   const direct = String(item.icon || item.image || "").trim();
+  if (
+    url === "about:newtab" ||
+    url === "about:home" ||
+    url === BLOODHOUND_NEWTAB_URL ||
+    direct.startsWith("chrome://branding/")
+  ) {
+    return BLOODHOUND_ICON_DATA_URI;
+  }
   if (direct) {
     return direct;
   }
-  const url = String(item.url || "").trim();
   if (/^https?:\/\//i.test(url)) {
     return `page-icon:${url}`;
   }
@@ -2755,7 +2780,7 @@ function bootstrapInFirefox() {
           },
           onCreateFolder: BloodhoundBridge.isReady
             ? () => {
-                const rawName = globalThis.window?.prompt?.("New folder name:", "");
+                const rawName = promptBloodhoundText("New Folder", "Folder name:", "");
                 const name = String(rawName ?? "").trim();
                 if (!name) {
                   return;
@@ -2782,7 +2807,11 @@ function bootstrapInFirefox() {
             if (!folder || !BloodhoundBridge.isReady) {
               return;
             }
-            const rawName = globalThis.window?.prompt?.("Rename folder:", folder.name || "");
+            const rawName = promptBloodhoundText(
+              "Rename Folder",
+              "Folder name:",
+              folder.name || ""
+            );
             const name = String(rawName ?? "").trim();
             if (!name || name === folder.name) {
               return;
@@ -2897,7 +2926,7 @@ function bootstrapInFirefox() {
           renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
         },
         onCreateWorkspace: () => {
-          const rawName = globalThis.window?.prompt?.("New workspace name:", "");
+          const rawName = promptBloodhoundText("New Workspace", "Workspace name:", "");
           const name = String(rawName ?? "").trim();
           if (!name) {
             return;
