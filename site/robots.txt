@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://siebe-uy.github.io/bloodhound/sitemap.xml
+Sitemap: https://getbloodhound.dev/sitemap.xml

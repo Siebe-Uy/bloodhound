@@ -247,15 +247,18 @@ test('Fix pass: code-panel ink-stamp uses white text for WCAG AA contrast and Cm
   assert.match(appSrc, /ArrowDown/, 'Cmd+K must support ArrowDown/ArrowUp keyboard navigation');
 });
 
-test('SEO: site/robots.txt and site/sitemap.xml exist and reference canonical URL', () => {
+test('SEO: site/robots.txt, site/sitemap.xml, and site/CNAME exist and reference getbloodhound.dev', () => {
+  const cname = fs.readFileSync(path.join(SITE_DIR, 'CNAME'), 'utf8').trim();
+  assert.equal(cname, 'getbloodhound.dev');
+
   const robots = fs.readFileSync(path.join(SITE_DIR, 'robots.txt'), 'utf8');
   assert.match(robots, /User-agent:\s*\*/);
   assert.match(robots, /Allow:\s*\//);
-  assert.match(robots, /Sitemap:\s*https:\/\/siebe-uy\.github\.io\/bloodhound\/sitemap\.xml/);
+  assert.match(robots, /Sitemap:\s*https:\/\/getbloodhound\.dev\/sitemap\.xml/);
 
   const sitemap = fs.readFileSync(path.join(SITE_DIR, 'sitemap.xml'), 'utf8');
   assert.match(sitemap, /<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
-  assert.match(sitemap, /<loc>https:\/\/siebe-uy\.github\.io\/bloodhound\/<\/loc>/);
+  assert.match(sitemap, /<loc>https:\/\/getbloodhound\.dev\/<\/loc>/);
 });
 
 
