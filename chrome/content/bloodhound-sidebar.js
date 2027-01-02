@@ -3097,6 +3097,18 @@ function bootstrapInFirefox() {
         });
       };
 
+      // Override about:newtab immediately so even the first new tab uses Bloodhound's page.
+      try {
+        const { AboutNewTab } = globalThis.ChromeUtils.importESModule(
+          "resource:///modules/AboutNewTab.sys.mjs"
+        );
+        if (AboutNewTab && AboutNewTab.newTabURL !== BLOODHOUND_NEWTAB_URL) {
+          AboutNewTab.newTabURL = BLOODHOUND_NEWTAB_URL;
+        }
+      } catch (err) {
+        logBloodhound("warn", `AboutNewTab override skipped: ${err?.message ?? String(err)}`);
+      }
+
       workspaces.reconcileContainers();
       workspaces.reconcileWindowTabs(windowId, globalThis.gBrowser);
       controller.init();
@@ -3120,16 +3132,6 @@ function bootstrapInFirefox() {
       const runDeferredStartup = () => {
         if (unloaded) {
           return;
-        }
-        try {
-          const { AboutNewTab } = globalThis.ChromeUtils.importESModule(
-            "resource:///modules/AboutNewTab.sys.mjs"
-          );
-          if (AboutNewTab && AboutNewTab.newTabURL !== BLOODHOUND_NEWTAB_URL) {
-            AboutNewTab.newTabURL = BLOODHOUND_NEWTAB_URL;
-          }
-        } catch (err) {
-          logBloodhound("warn", `AboutNewTab override skipped: ${err?.message ?? String(err)}`);
         }
         stopExtObserver = observeExtensionToolbarWidgets(globalThis.document);
         const { createBloodhoundSuspender } = globalThis.ChromeUtils.importESModule(
