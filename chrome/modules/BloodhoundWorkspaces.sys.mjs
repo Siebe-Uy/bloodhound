@@ -462,10 +462,15 @@ export function createBloodhoundWorkspaces(deps = {}) {
     openTabInActiveWorkspace(windowId, url, gBrowser, options = {}) {
       const activeWsId = manager.getActiveWorkspaceId(windowId);
       const userContextId = manager.getContainerForWorkspace(activeWsId);
-      return gBrowser.addTab(url, {
-        ...options,
+      const { inBackground = false, ...tabOptions } = options;
+      const tab = gBrowser.addTab(url, {
+        ...tabOptions,
         userContextId,
       });
+      if (tab && !inBackground) {
+        gBrowser.selectedTab = tab;
+      }
+      return tab;
     },
 
     handleTabClose(tab) {

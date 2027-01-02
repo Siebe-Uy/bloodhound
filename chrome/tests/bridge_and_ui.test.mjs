@@ -1308,6 +1308,36 @@ describe("BloodhoundWorkspaces", () => {
       null
     );
   });
+
+  it("openTabInActiveWorkspace selects the newly opened tab unless inBackground is true", () => {
+    const bridge = {
+      listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+    };
+    const manager = createBloodhoundWorkspaces({ bridge });
+    const existingTab = { key: "existing", url: "https://old.example" };
+    const added = [];
+    const gBrowser = {
+      tabs: [existingTab],
+      selectedTab: existingTab,
+      addTab(url, opts) {
+        const tab = { url, opts };
+        added.push(tab);
+        this.tabs.push(tab);
+        return tab;
+      },
+    };
+
+    const fgTab = manager.openTabInActiveWorkspace(1, "https://search.example", gBrowser);
+    assert.equal(gBrowser.selectedTab, fgTab);
+    assert.equal(fgTab.opts.userContextId, 0);
+    assert.equal("inBackground" in fgTab.opts, false);
+
+    const bgTab = manager.openTabInActiveWorkspace(1, "https://bg.example", gBrowser, {
+      inBackground: true,
+    });
+    assert.equal(gBrowser.selectedTab, fgTab);
+    assert.equal(bgTab.url, "https://bg.example");
+  });
 });
 
 describe("BloodhoundSplitView", () => {
