@@ -26,10 +26,21 @@ pref("bloodhound.updater.skippedVersion", "");
 pref("privacy.userContext.enabled", true);
 pref("privacy.userContext.ui.enabled", true);
 
-// Disable AI / ML UI widgets
+// Disable AI / ML UI widgets and block all Firefox AI Controls by default
 pref("browser.ml.enable", false);
 pref("browser.ml.chat.enabled", false);
 pref("browser.ml.linkPreview.enabled", false);
+pref("browser.smartwindow.enabled", false);
+pref("extensions.ml.enabled", false);
+pref("browser.ai.control.default", "blocked");
+pref("browser.ai.control.translations", "blocked");
+pref("browser.ai.control.pdfjsAltText", "blocked");
+pref("browser.ai.control.smartTabGroups", "blocked");
+pref("browser.ai.control.linkPreviewKeyPoints", "blocked");
+pref("browser.ai.control.speechRecognition", "blocked");
+pref("browser.ai.control.generatedWidgets", "blocked");
+pref("browser.ai.control.sidebarChatbot", "blocked");
+pref("browser.ai.control.smartWindow", "blocked");
 
 // Disable telemetry, health reports, and crash report uploads
 pref("toolkit.telemetry.enabled", false);
