@@ -91,10 +91,25 @@ priv fn resolve_root() -> str needs { std.sys.Fs } fails { BuilderError } {
     std.sys.Fs.resolve(".") catch { e => fail BuilderError.Io { path: ".", message: e.kind.message() } }
 }
 
+priv fn is_nogit_vendor(vendor: str) -> bool needs { std.sys.Fs } {
+    let git_dir = path_join(vendor, ".git")
+    let has_git = std.sys.Fs.exists(git_dir) catch { _ => false }
+    if has_git {
+        return false
+    }
+    let marker = path_join(vendor, ".bloodhound-nogit")
+    std.sys.Fs.exists(marker) catch { _ => false }
+}
+
 priv fn ensure_vendor_exists(vendor: str) needs { std.sys.Fs } fails { BuilderError } {
     let git_dir = path_join(vendor, ".git")
-    let exists = std.sys.Fs.exists(git_dir) catch { e => fail BuilderError.Io { path: git_dir, message: e.kind.message() } }
-    if !exists {
+    let has_git = std.sys.Fs.exists(git_dir) catch { e => fail BuilderError.Io { path: git_dir, message: e.kind.message() } }
+    if has_git {
+        return
+    }
+    let marker = path_join(vendor, ".bloodhound-nogit")
+    let has_nogit = std.sys.Fs.exists(marker) catch { e => fail BuilderError.Io { path: marker, message: e.kind.message() } }
+    if !has_nogit {
         fail BuilderError.MissingVendor { path: vendor.clone() }
     }
 }
@@ -324,12 +339,30 @@ pub fn check_fetch_checkout_guard(vendor: str, target_commit: str) needs { std.s
 }
 
 pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
+    cmd_fetch_impl(false)?
+}
+
+pub fn cmd_fetch_nogit() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
+    cmd_fetch_impl(true)?
+}
+
+priv fn cmd_fetch_impl(no_git: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BuilderError } {
     let root = resolve_root()?
     let platform = cli.config.detect_host_platform()
     let tc = cli.config.load_toolchain(root) catch { e => fail BuilderError.Config { message: cli.config.format_config_error(e) } }
     let vendor = vendor_dir(root)
     let git_dir = path_join(vendor, ".git")
     let has_repo = std.sys.Fs.exists(git_dir) catch { e => fail BuilderError.Io { path: git_dir, message: e.kind.message() } }
+    let nogit_marker = path_join(vendor, ".bloodhound-nogit")
+    let has_nogit = std.sys.Fs.exists(nogit_marker) catch { e => fail BuilderError.Io { path: nogit_marker.clone(), message: e.kind.message() } }
+
+    if no_git && has_nogit {
+        let existing_commit = std.sys.Fs.read_text(nogit_marker) catch { _ => "" }
+        if existing_commit.trim() == tc.firefox_commit {
+            std.sys.Stdio.eprintln("vendor/firefox already extracted at pinned commit ${tc.firefox_commit} (--no-git).")
+            return
+        }
+    }
 
     if !has_repo {
         let vendor_parent = path_join(root, "vendor")
@@ -342,19 +375,33 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.E
             fail BuilderError.Config { message: "toolchain.toml must pin a 64-hex firefox_tarball_sha256" }
         }
         let tarball = path_join(vendor_parent, ".firefox-${tc.firefox_commit}.tar.gz")
-        let url = "$FIREFOX_ARCHIVE_BASE_URL/${tc.firefox_commit}.tar.gz"
-        std.sys.Stdio.eprintln("Downloading Firefox (${tc.firefox_commit}) tarball into $vendor ...")
-        run_inherit("curl", ["-fL", "-sS", "-o", tarball.clone(), url], root)?
-
-        let actual_sha = sha256_file(root, tarball.clone(), platform.os) catch { e => {
-            let _ = try std.sys.Fs.remove(tarball)
-            fail e
-        } }
-        if actual_sha != expected_sha {
-            let _ = try std.sys.Fs.remove(tarball)
-            fail BuilderError.Config { message: "Firefox tarball SHA-256 mismatch: expected $expected_sha, got $actual_sha" }
+        let keep_tarball = (std.os.env("BLOODHOUND_KEEP_TARBALL") ?? "") == "1"
+        let has_cached_tarball = std.sys.Fs.exists(tarball) catch { _ => false }
+        let need_download = true
+        if has_cached_tarball {
+            let cached_sha = sha256_file(root, tarball.clone(), platform.os) catch { _ => "" }
+            if cached_sha == expected_sha {
+                std.sys.Stdio.eprintln("Using cached Firefox tarball (SHA-256 verified): $tarball")
+                need_download = false
+            } else {
+                let _ = try std.sys.Fs.remove(tarball)
+            }
         }
-        std.sys.Stdio.eprintln("Verified Firefox tarball SHA-256: $actual_sha")
+        if need_download {
+            let url = "$FIREFOX_ARCHIVE_BASE_URL/${tc.firefox_commit}.tar.gz"
+            std.sys.Stdio.eprintln("Downloading Firefox (${tc.firefox_commit}) tarball into $vendor ...")
+            run_inherit("curl", ["-fL", "-sS", "-o", tarball.clone(), url], root)?
+
+            let actual_sha = sha256_file(root, tarball.clone(), platform.os) catch { e => {
+                let _ = try std.sys.Fs.remove(tarball)
+                fail e
+            } }
+            if actual_sha != expected_sha {
+                let _ = try std.sys.Fs.remove(tarball)
+                fail BuilderError.Config { message: "Firefox tarball SHA-256 mismatch: expected $expected_sha, got $actual_sha" }
+            }
+            std.sys.Stdio.eprintln("Verified Firefox tarball SHA-256: $actual_sha")
+        }
 
         let tar_bin = if platform.os == cli.config.HostOs.Windows {
             "C:\\Windows\\System32\\tar.exe"
@@ -362,7 +409,15 @@ pub fn cmd_fetch() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.E
             "tar"
         }
         run_inherit(tar_bin, ["-xzf", tarball.clone(), "--strip-components=1", "-C", vendor.clone()], root)?
-        std.sys.Fs.remove(tarball) catch { e => fail BuilderError.Io { path: tarball, message: e.kind.message() } }
+        if !keep_tarball {
+            std.sys.Fs.remove(tarball) catch { e => fail BuilderError.Io { path: tarball, message: e.kind.message() } }
+        }
+
+        if no_git {
+            std.sys.write_text(nogit_marker, "${tc.firefox_commit}\n") catch { e => fail BuilderError.Io { path: nogit_marker, message: e.kind.message() } }
+            std.sys.Stdio.eprintln("Extracted vendor/firefox at pinned commit ${tc.firefox_commit} (--no-git).")
+            return
+        }
 
         run_inherit("git", ["init", "-q"], vendor)?
         if platform.os == cli.config.HostOs.Windows {
@@ -410,7 +465,11 @@ pub fn cmd_patch_apply() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fa
     let root = resolve_root()?
     let vendor = vendor_dir(root)
     ensure_vendor_exists(vendor)?
-    let applied = cli.patcher.apply_series(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    let applied = if is_nogit_vendor(vendor) {
+        cli.patcher.apply_series_nogit(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    } else {
+        cli.patcher.apply_series(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    }
     if applied.is_empty() {
         std.sys.Stdio.eprintln("No pending patches to apply.")
     } else {
@@ -484,7 +543,11 @@ pub fn cmd_build_app(mode: cli.config.BuildMode) needs { std.sys.Fs, std.sys.Pro
     let vendor = vendor_dir(root)
     ensure_vendor_exists(vendor)?
 
-    let applied = cli.patcher.apply_series(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    let applied = if is_nogit_vendor(vendor) {
+        cli.patcher.apply_series_nogit(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    } else {
+        cli.patcher.apply_series(vendor, patches_dir(root)) catch { e => fail BuilderError.Patch { message: cli.patcher.format_patch_error(e) } }
+    }
     for name in applied {
         std.sys.Stdio.eprintln("applied: $name")
     }

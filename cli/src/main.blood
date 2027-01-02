@@ -3,6 +3,7 @@ namespace cli
 @derive(Copy, Eq, Show)
 pub enum CliCommand {
     Fetch
+    FetchNoGit
     PatchApply
     PatchExport
     PatchStatus
@@ -33,7 +34,7 @@ priv fn format_cli_error(err: CliError) -> str {
 }
 
 pub fn help_text() -> str {
-    "bloodhound — Bloodhound browser build and patch CLI\n\nUsage:\n  bloodhound <command>\n\nCommands:\n  fetch           Clone/update vendor/firefox at the commit pinned in toolchain.toml\n  patch apply     Validate and apply ordered patches from patches/series\n  patch export    Export commits ahead of the pinned Firefox commit to patches/\n  patch status    Show status of patches in patches/series\n  build core      Compile build/libbloodhound.dylib and build/bloodhound.h\n  build dev       Build core, apply patches, run artifact ./mach build, install assets\n  build release   Build core, apply patches, run stripped arm64 build, ad-hoc sign app\n  package         Package built Bloodhound.app (optional: `package dev` or `package release`)\n  run             Launch the built .app with an isolated profile under profiles/dev\n  clean           Remove build/ and vendor/firefox/objdir-* artifacts\n  help, --help    Show this help message\n"
+    "bloodhound — Bloodhound browser build and patch CLI\n\nUsage:\n  bloodhound <command>\n\nCommands:\n  fetch           Clone/update vendor/firefox at the commit pinned in toolchain.toml (add --no-git for fast CI)\n  patch apply     Validate and apply ordered patches from patches/series\n  patch export    Export commits ahead of the pinned Firefox commit to patches/\n  patch status    Show status of patches in patches/series\n  build core      Compile build/libbloodhound.dylib and build/bloodhound.h\n  build dev       Build core, apply patches, run artifact ./mach build, install assets\n  build release   Build core, apply patches, run stripped arm64 build, ad-hoc sign app\n  package         Package built Bloodhound.app (optional: `package dev` or `package release`)\n  run             Launch the built .app with an isolated profile under profiles/dev\n  clean           Remove build/ and vendor/firefox/objdir-* artifacts\n  help, --help    Show this help message\n"
 }
 
 pub fn parse_args(args: Vec<str>) -> CliCommand fails { CliError } {
@@ -44,8 +45,13 @@ pub fn parse_args(args: Vec<str>) -> CliCommand fails { CliError } {
     match first {
         "help" | "--help" | "-h" => CliCommand.Help
         "fetch" => {
-            if args.len() != 1 { fail CliError.UnexpectedArgs { command: "fetch" } }
-            CliCommand.Fetch
+            if args.len() == 1 {
+                return CliCommand.Fetch
+            }
+            if args.len() == 2 && args[1] == "--no-git" {
+                return CliCommand.FetchNoGit
+            }
+            fail CliError.UnexpectedArgs { command: "fetch" }
         }
         "patch" => {
             if args.len() < 2 { fail CliError.MissingSubcommand { group: "patch" } }
@@ -98,6 +104,7 @@ priv fn dispatch(cmd: CliCommand) needs { std.sys.Fs, std.sys.Process, std.sys.S
             std.sys.Stdio.write_out(std.bytes.of_str(help_text()).view_of()) catch { e => fail cli.builder.BuilderError.Io { path: "<stdout>", message: e.kind.message() } }
         }
         CliCommand.Fetch => cli.builder.cmd_fetch()?
+        CliCommand.FetchNoGit => cli.builder.cmd_fetch_nogit()?
         CliCommand.PatchApply => cli.builder.cmd_patch_apply()?
         CliCommand.PatchExport => cli.builder.cmd_patch_export()?
         CliCommand.PatchStatus => cli.builder.cmd_patch_status()?
@@ -130,6 +137,7 @@ pub fn main() -> u8 {
 
 test "parse CLI commands" {
     assert(parse_args(["fetch"])? == CliCommand.Fetch)
+    assert(parse_args(["fetch", "--no-git"])? == CliCommand.FetchNoGit)
     assert(parse_args(["patch", "apply"])? == CliCommand.PatchApply)
     assert(parse_args(["patch", "export"])? == CliCommand.PatchExport)
     assert(parse_args(["patch", "status"])? == CliCommand.PatchStatus)

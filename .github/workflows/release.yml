@@ -36,21 +36,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Exclude build paths from Windows Defender
-        if: matrix.os == 'windows'
-        shell: pwsh
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run JS and shell unit tests
+        shell: bash
         run: |
-          $ErrorActionPreference = "Continue"
-          $paths = @(
-            "${{ github.workspace }}",
-            "C:\mozilla-build",
-            "C:\Program Files (x86)\NSIS",
-            (Join-Path $env:USERPROFILE ".mozbuild"),
-            (Join-Path $env:LOCALAPPDATA "Programs\Blood")
-          )
-          foreach ($p in $paths) {
-            try { Add-MpPreference -ExclusionPath $p } catch { Write-Warning "Could not exclude ${p}: $_" }
-          }
+          set -euo pipefail
+          node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
+          sh scripts/test-apply-update.sh
+          sh scripts/test-apply-update-linux.sh
 
       - name: Validate release tag against toolchain.toml
         id: meta
@@ -119,46 +116,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Exclude build paths from Windows Defender
-        if: matrix.os == 'windows'
-        shell: pwsh
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run JS and shell unit tests
+        shell: bash
         run: |
-          $ErrorActionPreference = "Continue"
-          $paths = @(
-            "${{ github.workspace }}",
-            "C:\mozilla-build",
-            "C:\Program Files (x86)\NSIS",
-            (Join-Path $env:USERPROFILE ".mozbuild"),
-            (Join-Path $env:LOCALAPPDATA "Programs\Blood")
-          )
-          foreach ($p in $paths) {
-            try { Add-MpPreference -ExclusionPath $p } catch { Write-Warning "Could not exclude ${p}: $_" }
-          }
+          set -euo pipefail
+          node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
+          sh scripts/test-apply-update.sh
+          sh scripts/test-apply-update-linux.sh
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
       - name: Install Linux build and packaging tools
         if: matrix.os == 'linux'
         shell: bash
         env:
           TARGET_ARCH: ${{ matrix.arch }}
+          BUILD_MODE: ${{ needs.validate.outputs.build_mode }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            dpkg-dev curl pkg-config m4 unzip zip xz-utils \
-            libgtk-3-dev libdbus-glib-1-dev libxt-dev libasound2-dev \
-            libfuse2t64 || sudo apt-get install -y -qq \
-            dpkg-dev curl pkg-config m4 unzip zip xz-utils \
-            libgtk-3-dev libdbus-glib-1-dev libxt-dev libasound2-dev libfuse2
+          if [ "$BUILD_MODE" = "release" ]; then
+            sudo apt-get install -y -qq \
+              dpkg-dev curl pkg-config m4 unzip zip xz-utils \
+              libgtk-3-dev libdbus-glib-1-dev libxt-dev libasound2-dev \
+              libfuse2t64 || sudo apt-get install -y -qq \
+              dpkg-dev curl pkg-config m4 unzip zip xz-utils \
+              libgtk-3-dev libdbus-glib-1-dev libxt-dev libasound2-dev libfuse2
+          else
+            sudo apt-get install -y -qq dpkg-dev curl xz-utils libfuse2t64 \
+              || sudo apt-get install -y -qq dpkg-dev curl xz-utils libfuse2
+          fi
           if [ "$TARGET_ARCH" = "arm64" ]; then
             AI_ARCH="aarch64"
           else
@@ -245,7 +240,7 @@ jobs:
             throw "Expected Blood $env:BLOOD_VERSION, got: $actual"
           }
 
-      - name: Build CLI and run unit tests (POSIX)
+      - name: Build CLI and run Blood unit tests (POSIX)
         if: matrix.os != 'windows'
         shell: bash
         run: |
@@ -253,11 +248,8 @@ jobs:
           blood build cli -o build/bloodhound
           blood test
           blood check
-          node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
-          sh scripts/test-apply-update.sh
-          sh scripts/test-apply-update-linux.sh
 
-      - name: Build CLI and run unit tests (Windows)
+      - name: Build CLI and run Blood unit tests (Windows)
         if: matrix.os == 'windows'
         shell: pwsh
         run: |
@@ -265,33 +257,29 @@ jobs:
           blood build cli -o build\bloodhound.exe
           blood test
           blood check
-          node --test chrome/tests/bridge_and_ui.test.mjs chrome/tests/updater.test.mjs
 
-      - name: Cache clean vendor/firefox source checkout
-        id: firefox-cache
+      - name: Cache pinned Firefox source tarball (shared across all targets)
         uses: actions/cache@v4
         with:
-          path: vendor/firefox
-          key: bloodhound-firefox-src-${{ matrix.os }}-${{ needs.validate.outputs.firefox_commit }}
+          path: vendor/.firefox-${{ needs.validate.outputs.firefox_commit }}.tar.gz
+          key: bloodhound-firefox-tarball-${{ needs.validate.outputs.firefox_commit }}
 
-      - name: Cache Mach state and Firefox artifacts (~/.mozbuild)
+      - name: Cache Firefox prebuilt artifact archives (~/.mozbuild/package-frontend)
         uses: actions/cache@v4
         with:
-          path: ~/.mozbuild
-          key: bloodhound-mozbuild-${{ matrix.id }}-${{ needs.validate.outputs.build_mode }}-${{ needs.validate.outputs.firefox_commit }}
+          path: ~/.mozbuild/package-frontend
+          key: bloodhound-mozartifacts-${{ matrix.id }}-${{ needs.validate.outputs.build_mode }}-${{ needs.validate.outputs.firefox_commit }}
           restore-keys: |
-            bloodhound-mozbuild-${{ matrix.id }}-${{ needs.validate.outputs.build_mode }}-
+            bloodhound-mozartifacts-${{ matrix.id }}-${{ needs.validate.outputs.build_mode }}-
 
       - name: Fetch pinned Firefox tree (POSIX)
         if: matrix.os != 'windows'
         shell: bash
+        env:
+          BLOODHOUND_KEEP_TARBALL: "1"
         run: |
           set -euo pipefail
-          if [ "${{ steps.firefox-cache.outputs.cache-hit }}" != "true" ] && [ -d vendor/firefox/.git ]; then
-            git -C vendor/firefox reset --hard bloodhound-base
-            git -C vendor/firefox clean -fdx
-          fi
-          ./build/bloodhound fetch
+          ./build/bloodhound fetch --no-git
 
       - name: Build Bloodhound (POSIX)
         if: matrix.os != 'windows'
@@ -324,13 +312,11 @@ jobs:
       - name: Fetch pinned Firefox tree (Windows)
         if: matrix.os == 'windows'
         shell: pwsh
+        env:
+          BLOODHOUND_KEEP_TARBALL: "1"
         run: |
           $ErrorActionPreference = "Stop"
-          if ("${{ steps.firefox-cache.outputs.cache-hit }}" -ne "true" -and (Test-Path "vendor\firefox\.git")) {
-            git -C vendor/firefox reset --hard bloodhound-base
-            git -C vendor/firefox clean -fdx
-          }
-          .\build\bloodhound.exe fetch
+          .\build\bloodhound.exe fetch --no-git
 
       - name: Build Bloodhound (Windows)
         if: matrix.os == 'windows'
@@ -359,16 +345,6 @@ jobs:
           }
           Remove-Item -LiteralPath "build\dist\SHA256SUMS.txt" -ErrorAction SilentlyContinue
           Get-ChildItem build\dist
-
-      - name: Clean build objdirs before cache save
-        if: always() && steps.firefox-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -d vendor/firefox/.git ]; then
-            git -C vendor/firefox reset --hard bloodhound-base
-            git -C vendor/firefox clean -fdx
-          fi
 
       - name: Upload target release artifacts
         uses: actions/upload-artifact@v4
