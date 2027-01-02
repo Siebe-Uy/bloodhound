@@ -381,6 +381,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
@@ -390,10 +391,11 @@ jobs:
             echo "error: no release files found to publish" >&2
             exit 1
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${FILES[@]}" --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG" "${FILES[@]}" \
+              --repo "$GH_REPO" \
               --title "Bloodhound ${TAG}" \
               --generate-notes
           fi
