@@ -6,6 +6,7 @@
 // revamped vertical-tabs sidebar so it does not initialize duplicate UI/listeners.
 pref("sidebar.revamp", false);
 pref("sidebar.verticalTabs", false);
+pref("browser.tabs.closeWindowWithLastTab", false);
 pref("bloodhound.sidebar.compactMode", false);
 pref("bloodhound.sidebar.collapsedMode", false);
 pref("bloodhound.suspender.normalIdleMs", 1800000);
