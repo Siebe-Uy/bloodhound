@@ -263,7 +263,12 @@ test('SEO: site/robots.txt, site/sitemap.xml, and site/CNAME exist and reference
   const html = fs.readFileSync(path.join(SITE_DIR, 'index.html'), 'utf8');
   assert.match(html, /<title>Bloodhound Browser — A lean Firefox-based browser powered by Blood<\/title>/);
   assert.match(html, /<meta name="description" content="Bloodhound is a lean, non-Chromium desktop browser built on Firefox and powered by the Blood systems language\.">/);
+  assert.match(html, /<meta name="robots" content="index, follow">/);
   assert.match(html, /<link rel="canonical" href="https:\/\/getbloodhound\.dev\/">/);
+  assert.match(html, /<meta property="og:image" content="https:\/\/getbloodhound\.dev\/assets\/og-card\.png">/);
+  assert.match(html, /<meta name="twitter:image" content="https:\/\/getbloodhound\.dev\/assets\/og-card\.png">/);
+  assert.match(html, /<script type="application\/ld\+json">/);
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'assets/og-card.png')), 'site/assets/og-card.png must exist');
   assert.doesNotMatch(html, /noindex/i, 'site/index.html must not contain a noindex meta tag');
 });
 
