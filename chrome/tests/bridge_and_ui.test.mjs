@@ -26,12 +26,19 @@ import {
   createBloodhoundSuspender,
 } from "../modules/BloodhoundSuspender.sys.mjs";
 import {
+  BLOODHOUND_TAB_MIME,
+  SIDEBAR_COLLAPSED_PREF,
   SIDEBAR_COMPACT_PREF,
+  activateQuickSwitcherResult,
   collectSidebarSections,
   createSidebarController,
+  createSidebarDragHandlers,
   isMacOSPlatform,
   mountSingleToolbarSlots,
   observeExtensionToolbarWidgets,
+  openEssentialItem,
+  removeEssentialItem,
+  resolveFaviconUrl,
   wireWindowLifecycle,
 } from "../content/bloodhound-sidebar.js";
 
@@ -42,7 +49,9 @@ function createMockCtypes({
   jsonResponses = {},
   readStringThrows = false,
   workspaceCreateId = 7,
+  folderCreateId = 11,
   splitMutateCode = 3,
+  omitOptionalSymbols = false,
 } = {}) {
   const calls = [];
   let closed = 0;
@@ -216,6 +225,95 @@ function createMockCtypes({
                     ])
                 );
               };
+            case "bh_essential_list_json":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle) => {
+                calls.push(["bh_essential_list_json", handle]);
+                return makePtr(
+                  jsonResponses.essentialList ??
+                    JSON.stringify([
+                      {
+                        id: 1,
+                        key: "ess-1",
+                        title: "Mail",
+                        url: "https://mail.example",
+                        user_context_id: 0,
+                      },
+                    ])
+                );
+              };
+            case "bh_folder_create":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, workspaceId, folderName, outId) => {
+                calls.push(["bh_folder_create", handle, workspaceId, folderName]);
+                outId.value = folderCreateId;
+                return BH_OK;
+              };
+            case "bh_folder_rename":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, folderId, folderName) => {
+                calls.push(["bh_folder_rename", handle, folderId, folderName]);
+                return BH_OK;
+              };
+            case "bh_folder_set_collapsed":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, folderId, collapsed) => {
+                calls.push(["bh_folder_set_collapsed", handle, folderId, collapsed]);
+                return BH_OK;
+              };
+            case "bh_folder_delete":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, folderId) => {
+                calls.push(["bh_folder_delete", handle, folderId]);
+                return BH_OK;
+              };
+            case "bh_folder_list_json":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, workspaceId) => {
+                calls.push(["bh_folder_list_json", handle, workspaceId]);
+                return makePtr(
+                  jsonResponses.folderList ??
+                    JSON.stringify([
+                      {
+                        id: 11,
+                        workspace_id: workspaceId || 1,
+                        name: "Research",
+                        collapsed: false,
+                      },
+                    ])
+                );
+              };
+            case "bh_tab_set_folder":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, key, folderId) => {
+                calls.push(["bh_tab_set_folder", handle, key, folderId]);
+                return BH_OK;
+              };
+            case "bh_tab_folders_json":
+              if (omitOptionalSymbols) {
+                throw new Error(`Missing optional symbol ${name}`);
+              }
+              return (handle, workspaceId) => {
+                calls.push(["bh_tab_folders_json", handle, workspaceId]);
+                return makePtr(
+                  jsonResponses.tabFolders ??
+                    JSON.stringify({ "tab-1": 11 })
+                );
+              };
             default:
               throw new Error(`Unexpected symbol ${name}`);
           }
@@ -239,7 +337,7 @@ class FakeElement {
     this.listeners = new Map();
     this.hidden = false;
     this.value = "";
-    this.textContent = "";
+    this._textContent = "";
     this.focused = false;
     this._classes = new Set();
     this.classList = {
@@ -269,6 +367,19 @@ class FakeElement {
   }
   set className(val) {
     this._classes = new Set(String(val).split(/\s+/).filter(Boolean));
+  }
+  get textContent() {
+    if (this.children.length === 0) {
+      return this._textContent;
+    }
+    return this._textContent + this.children.map((c) => c.textContent).join("");
+  }
+  set textContent(val) {
+    this._textContent = String(val ?? "");
+    for (const c of this.children) {
+      c.parentNode = null;
+    }
+    this.children = [];
   }
   setAttribute(k, v) {
     const str = String(v);
@@ -408,6 +519,16 @@ class FakeElement {
     walk(this);
     return results;
   }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) {
+        return true;
+      }
+      cur = cur.parentNode ?? null;
+    }
+    return false;
+  }
   focus() {
     this.focused = true;
   }
@@ -535,6 +656,93 @@ describe("BloodhoundBridge", () => {
     bridgeThrow.init("/tmp/prof", "/tmp/libbloodhound.dylib");
     assert.deepEqual(bridgeThrow.search("x"), []);
     assert.equal(throwMock.freedPtrs.length, 1);
+  });
+
+  it("binds and calls all 8 folder/essential symbols and degrades safely when omitted or uninitialized", () => {
+    // 1. Degraded / uninitialized bridge returns safe defaults
+    const degraded = createBloodhoundBridge({
+      ctypes: createMockCtypes({ openThrows: new Error("missing") }).ctypes,
+    });
+    degraded.init("/tmp/prof", "/missing/lib.dylib");
+    assert.deepEqual(degraded.listEssentials(), []);
+    assert.deepEqual(degraded.createFolder(1, "Docs"), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+      id: null,
+    });
+    assert.deepEqual(degraded.renameFolder(11, "Renamed"), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.setFolderCollapsed(11, true), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.deleteFolder(11), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.listFolders(1), []);
+    assert.deepEqual(degraded.setTabFolder("tab-1", 11), {
+      ok: false,
+      code: BH_ERR.INVALID_HANDLE,
+    });
+    assert.deepEqual(degraded.getTabFolders(1), {});
+
+    // 2. Legacy mock dylib omitting optional symbols still initializes and returns safe defaults
+    const legacyMock = createMockCtypes({ omitOptionalSymbols: true });
+    const legacyBridge = createBloodhoundBridge({ ctypes: legacyMock.ctypes });
+    assert.deepEqual(legacyBridge.init("/tmp/prof", "/tmp/libbloodhound.dylib"), {
+      ok: true,
+      degradedReason: null,
+    });
+    assert.deepEqual(legacyBridge.listEssentials(), []);
+    assert.equal(legacyBridge.createFolder(1, "Docs").ok, false);
+    assert.equal(legacyBridge.renameFolder(11, "New").ok, false);
+    assert.equal(legacyBridge.setFolderCollapsed(11, true).ok, false);
+    assert.equal(legacyBridge.deleteFolder(11).ok, false);
+    assert.deepEqual(legacyBridge.listFolders(1), []);
+    assert.equal(legacyBridge.setTabFolder("tab-1", 11).ok, false);
+    assert.deepEqual(legacyBridge.getTabFolders(1), {});
+
+    // 3. Full dylib binds and invokes all 8 new symbols and frees returned JSON strings
+    const mock = createMockCtypes({ folderCreateId: 19 });
+    const bridge = createBloodhoundBridge({ ctypes: mock.ctypes });
+    assert.equal(bridge.init("/tmp/prof", "/tmp/libbloodhound.dylib").ok, true);
+
+    assert.deepEqual(bridge.listEssentials(), [
+      {
+        id: 1,
+        key: "ess-1",
+        title: "Mail",
+        url: "https://mail.example",
+        user_context_id: 0,
+      },
+    ]);
+    assert.deepEqual(bridge.createFolder(2, "Research"), {
+      ok: true,
+      code: BH_OK,
+      id: 19,
+    });
+    assert.deepEqual(bridge.renameFolder(19, "Papers"), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.setFolderCollapsed(19, true), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.setFolderCollapsed(19, false), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.deleteFolder(19), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.listFolders(2), [
+      { id: 11, workspace_id: 2, name: "Research", collapsed: false },
+    ]);
+    assert.deepEqual(bridge.setTabFolder("tab-1", 11), { ok: true, code: BH_OK });
+    assert.deepEqual(bridge.getTabFolders(2), { "tab-1": 11 });
+
+    // Verify exact C ABI call arguments
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_create" && c[1] === 42 && c[2] === 2 && c[3] === "Research"));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_rename" && c[1] === 42 && c[2] === 19 && c[3] === "Papers"));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_set_collapsed" && c[1] === 42 && c[2] === 19 && c[3] === 1));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_set_collapsed" && c[1] === 42 && c[2] === 19 && c[3] === 0));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_folder_delete" && c[1] === 42 && c[2] === 19));
+    assert.ok(mock.calls.some((c) => c[0] === "bh_tab_set_folder" && c[1] === 42 && c[2] === "tab-1" && c[3] === 11));
+    // 3 JSON-returning calls freed their native pointers
+    assert.equal(mock.freedPtrs.length, 3);
   });
 });
 
@@ -799,6 +1007,306 @@ describe("BloodhoundWorkspaces", () => {
     assert.equal(created.ok, true);
     assert.equal(created.userContextId, 0);
     assert.equal(manager.getWorkspaceForContainer(0), 1);
+  });
+
+  it("reconcileWindowTabs stamps data-bloodhound-essential on restored Essential tabs", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const upserts = [];
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+      ],
+      listEssentials: () => [
+        {
+          id: 1,
+          key: "ess-mail",
+          title: "Mail",
+          url: "https://mail.example",
+          user_context_id: 0,
+        },
+      ],
+      upsertTab: (args) => {
+        upserts.push(args);
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const makeTab = (label, key) => {
+      const el = new FakeElement("tab");
+      el.label = label;
+      el.userContextId = 0;
+      el.linkedBrowser = { currentURI: { spec: `https://${label.toLowerCase()}.example` } };
+      if (key) {
+        SessionStore.setTabValue(el, TAB_KEY_ATTR, key);
+      }
+      return el;
+    };
+
+    const mailTab = makeTab("Mail", "ess-mail");
+    const docsTab = makeTab("Docs", "normal-docs");
+    const gBrowser = { tabs: [mailTab, docsTab] };
+
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      sessionStore: SessionStore,
+    });
+
+    manager.reconcileWindowTabs(1, gBrowser);
+    assert.equal(mailTab.getAttribute("data-bloodhound-essential"), "true");
+    assert.equal(docsTab.getAttribute("data-bloodhound-essential"), null);
+    const mailUpsert = upserts.find((u) => u.key === "ess-mail");
+    const docsUpsert = upserts.find((u) => u.key === "normal-docs");
+    assert.equal(mailUpsert.flags.essential, true);
+    assert.equal(docsUpsert.flags.essential, false);
+  });
+
+  it("moveTabToWorkspace handles same-container move in place and cross-container reopen + close", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const folderClears = [];
+    const closedKeys = [];
+    const upserts = [];
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+        { id: 2, name: "Side", icon: "", color: "", user_context_id: 0 },
+        { id: 3, name: "Work", icon: "briefcase", color: "blue", user_context_id: 5 },
+      ],
+      listEssentials: () => [],
+      setTabFolder: (key, folderId) => {
+        folderClears.push({ key, folderId });
+        return { ok: true, code: BH_OK };
+      },
+      upsertTab: (args) => {
+        upserts.push(args);
+        return { ok: true, code: BH_OK };
+      },
+      closeTab: (key) => {
+        closedKeys.push(key);
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const makeTab = (label, url, cid) => {
+      const el = new FakeElement("tab");
+      el.label = label;
+      el.userContextId = cid;
+      el.setAttribute("usercontextid", String(cid));
+      el.linkedBrowser = { currentURI: { spec: url } };
+      return el;
+    };
+
+    const tabA = makeTab("Home", "https://home.example", 0);
+    const tabB = makeTab("Notes", "https://notes.example", 0);
+    const removedTabs = [];
+    const addedTabs = [];
+    const gBrowser = {
+      tabs: [tabA, tabB],
+      selectedTab: tabA,
+      hideTab: (t) => {
+        if (t === gBrowser.selectedTab) {
+          throw new Error("Cannot hide selectedTab");
+        }
+        t.hidden = true;
+      },
+      showTab: (t) => {
+        t.hidden = false;
+      },
+      addTab: (url, opts) => {
+        const created = makeTab("Reopened", url, opts.userContextId ?? 0);
+        addedTabs.push({ url, opts, tab: created });
+        gBrowser.tabs.push(created);
+        return created;
+      },
+      removeTab: (t) => {
+        removedTabs.push(t);
+        const idx = gBrowser.tabs.indexOf(t);
+        if (idx !== -1) {
+          gBrowser.tabs.splice(idx, 1);
+        }
+      },
+    };
+
+    let seq = 0;
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      sessionStore: SessionStore,
+      generateKey: () => `mv-key-${++seq}`,
+    });
+    manager.reconcileWindowTabs(1, gBrowser);
+
+    // 1. Same-container move (workspace 1 -> workspace 2, both cid 0): in place, folder cleared
+    const sameRes = manager.moveTabToWorkspace(tabB, 2, 1, gBrowser);
+    assert.equal(sameRes.ok, true);
+    assert.equal(sameRes.reopened, false);
+    assert.equal(sameRes.tab, tabB);
+    assert.equal(tabB.hidden, true);
+    assert.ok(
+      folderClears.some((c) => c.key === "mv-key-2" && c.folderId === 0)
+    );
+    assert.ok(
+      upserts.some((u) => u.key === "mv-key-2" && u.workspaceId === 2)
+    );
+    assert.equal(removedTabs.length, 0);
+
+    // 2. Cross-container move (workspace 2 cid 0 -> workspace 3 cid 5): reopens in cid 5, clears folder, closes old tab
+    const crossRes = manager.moveTabToWorkspace(tabB, 3, 1, gBrowser);
+    assert.equal(crossRes.ok, true);
+    assert.equal(crossRes.reopened, true);
+    assert.notEqual(crossRes.tab, tabB);
+    assert.equal(addedTabs.length, 1);
+    assert.equal(addedTabs[0].url, "https://notes.example");
+    assert.equal(addedTabs[0].opts.userContextId, 5);
+    assert.equal(getTabContainerId(crossRes.tab), 5);
+    assert.ok(removedTabs.includes(tabB));
+    assert.ok(closedKeys.includes("mv-key-2"));
+    const newKey = manager.getTabKey(crossRes.tab);
+    assert.equal(newKey, "mv-key-3");
+    assert.ok(
+      folderClears.some((c) => c.key === "mv-key-3" && c.folderId === 0)
+    );
+    assert.ok(
+      upserts.some((u) => u.key === "mv-key-3" && u.workspaceId === 3)
+    );
+    // Active workspace is still 1, so the reopened tab in workspace 3 is hidden
+    assert.equal(crossRes.tab.hidden, true);
+  });
+
+  it("moveTabToWorkspace leaves folder untouched when cross-container reopen fails", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const folderClears = [];
+    const mockBridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 },
+        { id: 2, name: "Work", icon: "briefcase", color: "blue", user_context_id: 5 },
+      ],
+      listEssentials: () => [],
+      setTabFolder: (key, folderId) => {
+        folderClears.push({ key, folderId });
+        return { ok: true, code: BH_OK };
+      },
+      upsertTab: () => ({ ok: true, code: BH_OK }),
+      closeTab: () => ({ ok: true, code: BH_OK }),
+    };
+
+    const tab = new FakeElement("tab");
+    tab.label = "Notes";
+    tab.userContextId = 0;
+    tab.setAttribute("usercontextid", "0");
+    tab.linkedBrowser = { currentURI: { spec: "https://notes.example" } };
+
+    const manager = createBloodhoundWorkspaces({
+      bridge: mockBridge,
+      sessionStore: SessionStore,
+      generateKey: () => "fail-mv-key",
+    });
+
+    // 1. Missing addTab
+    const noAddTabRes = manager.moveTabToWorkspace(tab, 2, 1, { tabs: [tab] });
+    assert.deepEqual(noAddTabRes, { ok: false, tab, reopened: false });
+    assert.equal(folderClears.length, 0);
+
+    // 2. addTab returns null
+    const nullAddTabRes = manager.moveTabToWorkspace(tab, 2, 1, {
+      tabs: [tab],
+      addTab: () => null,
+    });
+    assert.deepEqual(nullAddTabRes, { ok: false, tab, reopened: false });
+    assert.equal(folderClears.length, 0);
+  });
+
+  it("findEssentialAcrossWindows locates an open Essential in current or secondary browser window", () => {
+    resetSharedReboundContainers();
+    const tabValues = new WeakMap();
+    const SessionStore = {
+      getTabValue: (tab, key) => tabValues.get(tab)?.get(key) ?? "",
+      setTabValue: (tab, key, val) => {
+        if (!tabValues.has(tab)) {
+          tabValues.set(tab, new Map());
+        }
+        tabValues.get(tab).set(key, val);
+      },
+    };
+    const manager = createBloodhoundWorkspaces({
+      bridge: { isReady: true, listWorkspaces: () => [] },
+      sessionStore: SessionStore,
+    });
+
+    const localTab = new FakeElement("tab");
+    SessionStore.setTabValue(localTab, TAB_KEY_ATTR, "ess-local");
+    const remoteTab = new FakeElement("tab");
+    SessionStore.setTabValue(remoteTab, TAB_KEY_ATTR, "ess-remote");
+
+    const win1 = { id: "win1", closed: false };
+    const gb1 = { ownerGlobal: win1, tabs: [localTab] };
+    win1.gBrowser = gb1;
+
+    const win2 = { id: "win2", closed: false };
+    const gb2 = { ownerGlobal: win2, tabs: [remoteTab] };
+    win2.gBrowser = gb2;
+
+    // XPCOM-style enumerator
+    const makeEnumerator = (items) => {
+      let i = 0;
+      return {
+        hasMoreElements: () => i < items.length,
+        getNext: () => items[i++],
+      };
+    };
+
+    // Finds local Essential first
+    const foundLocal = manager.findEssentialAcrossWindows(
+      "ess-local",
+      gb1,
+      () => makeEnumerator([win1, win2])
+    );
+    assert.deepEqual(foundLocal, { window: win1, gBrowser: gb1, tab: localTab });
+
+    // Finds Essential in secondary window
+    const foundRemote = manager.findEssentialAcrossWindows(
+      "ess-remote",
+      gb1,
+      () => makeEnumerator([win1, win2])
+    );
+    assert.deepEqual(foundRemote, { window: win2, gBrowser: gb2, tab: remoteTab });
+
+    // Returns null when not open in any window
+    assert.equal(
+      manager.findEssentialAcrossWindows("ess-missing", gb1, () => makeEnumerator([win1, win2])),
+      null
+    );
   });
 });
 
@@ -1802,6 +2310,1663 @@ describe("bloodhound-sidebar controller", () => {
     assert.equal(sidebar.getAttribute("data-mode"), "compact");
     assert.equal(compactBtn.getAttribute("title"), "Expand sidebar (Ctrl+Alt+S)");
 
+    ctrl.destroy();
+  });
+
+  it("resolveFaviconUrl resolves direct icon/image, page-icon for http(s), and empty otherwise", () => {
+    assert.equal(
+      resolveFaviconUrl({ icon: "https://cdn.example/a.png", url: "https://a.example" }),
+      "https://cdn.example/a.png"
+    );
+    assert.equal(
+      resolveFaviconUrl({ image: "data:image/png;base64,AA", url: "https://a.example" }),
+      "data:image/png;base64,AA"
+    );
+    assert.equal(
+      resolveFaviconUrl({ icon: "", url: "https://mail.example/inbox" }),
+      "page-icon:https://mail.example/inbox"
+    );
+    assert.equal(
+      resolveFaviconUrl({ url: "http://localhost:3000" }),
+      "page-icon:http://localhost:3000"
+    );
+    assert.equal(resolveFaviconUrl({ url: "about:newtab" }), "");
+    assert.equal(resolveFaviconUrl({ url: "chrome://bloodhound/content/bloodhound-newtab.html" }), "");
+    assert.equal(resolveFaviconUrl(null), "");
+  });
+
+  it("collectSidebarSections extracts tab.image and merges unloaded persisted Essentials", () => {
+    const openEssential = {
+      key: "ess-open",
+      label: "Mail",
+      image: "https://mail.example/favicon.ico",
+      linkedBrowser: { currentURI: { spec: "https://mail.example" } },
+      closing: false,
+      pinned: false,
+      userContextId: 0,
+      getAttribute: (k) => (k === "data-bloodhound-essential" ? "true" : k === "usercontextid" ? "0" : null),
+      hasAttribute: () => false,
+    };
+    const pinnedTab = {
+      key: "pin-1",
+      label: "Docs",
+      image: "https://docs.example/icon.png",
+      linkedBrowser: { currentURI: { spec: "https://docs.example" } },
+      closing: false,
+      pinned: true,
+      userContextId: 0,
+      getAttribute: () => "0",
+      hasAttribute: () => false,
+    };
+    const regularTab = {
+      key: "reg-1",
+      label: "Home",
+      image: "",
+      linkedBrowser: { currentURI: { spec: "https://home.example" } },
+      closing: false,
+      pinned: false,
+      userContextId: 0,
+      getAttribute: () => "0",
+      hasAttribute: () => false,
+    };
+
+    const sections = collectSidebarSections([openEssential, pinnedTab, regularTab], 1, {
+      getTabKey: (t) => t.key,
+      getWorkspaceForContainer: () => 1,
+      persistedEssentials: [
+        { id: 1, key: "ess-open", title: "Mail", url: "https://mail.example", user_context_id: 0 },
+        { id: 2, key: "ess-closed", title: "Calendar", url: "https://cal.example", user_context_id: 2 },
+      ],
+    });
+
+    assert.equal(sections.essentials.length, 2);
+    assert.equal(sections.essentials[0].key, "ess-open");
+    assert.equal(sections.essentials[0].icon, "https://mail.example/favicon.ico");
+    assert.equal(Boolean(sections.essentials[0].unloaded), false);
+    assert.equal(sections.essentials[1].key, "ess-closed");
+    assert.equal(sections.essentials[1].unloaded, true);
+    assert.equal(sections.essentials[1].userContextId, 2);
+    assert.equal(sections.essentials[1].tab, null);
+
+    assert.equal(sections.pinned[0].icon, "https://docs.example/icon.png");
+    assert.equal(sections.regularTabs[0].icon, "");
+  });
+
+  it("renderEssentials renders favicon img, falls back to 2-char monogram on error or empty icon, and wires remove button", () => {
+    const essentialsEl = new FakeElement("div", "bloodhound-essentials");
+    const doc = createFakeDocument({ "bloodhound-essentials": essentialsEl });
+    const win = new FakeElement("window");
+    const opened = [];
+    const removed = [];
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      onOpenEssential: (item) => opened.push(item.key),
+    });
+
+    ctrl.renderEssentials(
+      [
+        { key: "e1", title: "Mail", url: "https://mail.example", icon: "https://mail.example/fav.ico" },
+        { key: "e2", title: "Notes", url: "about:blank", icon: "", unloaded: true },
+      ],
+      { onRemove: (item) => removed.push(item.key) }
+    );
+
+    assert.equal(essentialsEl.children.length, 2);
+
+    // Tile 1: favicon <img> + error fallback to 2-char monogram
+    const tile1 = essentialsEl.children[0];
+    const btn1 = tile1.querySelectorAll(".bloodhound-essential-item")[0];
+    const img1 = btn1.querySelectorAll(".bloodhound-essential-favicon")[0];
+    assert.ok(img1);
+    assert.equal(img1.tagName, "IMG");
+    assert.equal(img1.getAttribute("src"), "https://mail.example/fav.ico");
+
+    // Simulate image load error -> replaced with 2-char monogram
+    img1.dispatchEvent({ type: "error" });
+    assert.equal(btn1.querySelectorAll(".bloodhound-essential-favicon").length, 0);
+    const mono1 = btn1.querySelectorAll(".bloodhound-essential-monogram")[0];
+    assert.ok(mono1);
+    assert.equal(mono1.textContent, "Ma");
+
+    // Clicking tile opens essential; clicking remove invokes onRemove without opening
+    btn1.dispatchEvent({ type: "click" });
+    assert.deepEqual(opened, ["e1"]);
+    const remove1 = tile1.querySelectorAll(".bloodhound-essential-remove")[0];
+    assert.ok(remove1);
+    remove1.dispatchEvent({ type: "click" });
+    assert.deepEqual(removed, ["e1"]);
+    assert.deepEqual(opened, ["e1"]);
+
+    // Tile 2: unloaded + empty icon -> direct 2-char monogram and data-unloaded="true"
+    const tile2 = essentialsEl.children[1];
+    const btn2 = tile2.querySelectorAll(".bloodhound-essential-item")[0];
+    assert.equal(btn2.getAttribute("data-unloaded"), "true");
+    assert.equal(btn2.querySelectorAll(".bloodhound-essential-favicon").length, 0);
+    assert.equal(btn2.querySelectorAll(".bloodhound-essential-monogram")[0].textContent, "No");
+  });
+
+  it("renderPinnedTabs and renderTabList render favicons with fallback and pinned promote-to-Essential button", () => {
+    const pinnedEl = new FakeElement("div", "bloodhound-pinned-tabs");
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({
+      "bloodhound-pinned-tabs": pinnedEl,
+      "bloodhound-tab-list": tabListEl,
+    });
+    const ctrl = createSidebarController({ document: doc, window: new FakeElement("window") });
+
+    const promoted = [];
+    ctrl.renderPinnedTabs(
+      [
+        { key: "p1", title: "Spec", url: "https://spec.example", icon: "https://spec.example/i.png" },
+        { key: "p2", title: "Local", url: "about:config", icon: "" },
+      ],
+      {
+        onSelect: () => {},
+        onUnpin: () => {},
+        onPromoteEssential: (tab) => promoted.push(tab.key),
+      }
+    );
+
+    const p1Img = pinnedEl.children[0].querySelectorAll(".bloodhound-tab-favicon")[0];
+    assert.ok(p1Img);
+    assert.equal(p1Img.tagName, "IMG");
+    assert.equal(p1Img.getAttribute("src"), "https://spec.example/i.png");
+    // Error swaps to fallback
+    p1Img.dispatchEvent({ type: "error" });
+    assert.equal(pinnedEl.children[0].querySelectorAll(".bloodhound-tab-favicon").length, 0);
+    assert.equal(pinnedEl.children[0].querySelectorAll(".bloodhound-tab-favicon-fallback").length, 1);
+
+    // Pinned tab without icon or http(s) URL renders fallback directly
+    assert.equal(pinnedEl.children[1].querySelectorAll(".bloodhound-tab-favicon").length, 0);
+    assert.equal(pinnedEl.children[1].querySelectorAll(".bloodhound-tab-favicon-fallback").length, 1);
+
+    // Promote button invokes onPromoteEssential
+    const promoteBtn = pinnedEl.children[0].querySelectorAll(".bloodhound-pinned-tab-promote")[0];
+    assert.ok(promoteBtn);
+    promoteBtn.dispatchEvent({ type: "click" });
+    assert.deepEqual(promoted, ["p1"]);
+
+    // Regular tab list favicons + fallback
+    ctrl.renderTabList(
+      [
+        { key: "t1", title: "Docs", url: "https://docs.example", icon: "" },
+        { key: "t2", title: "New Tab", url: "about:newtab", icon: "" },
+      ],
+      { activeKey: "t1" }
+    );
+    const t1Img = tabListEl.children[0].querySelectorAll(".bloodhound-tab-favicon")[0];
+    assert.ok(t1Img);
+    assert.equal(t1Img.getAttribute("src"), "page-icon:https://docs.example");
+    assert.equal(tabListEl.children[1].querySelectorAll(".bloodhound-tab-favicon").length, 0);
+    assert.equal(tabListEl.children[1].querySelectorAll(".bloodhound-tab-favicon-fallback").length, 1);
+  });
+
+  it("wireWindowLifecycle re-renders on TabAttrModified image changes without scheduling save", () => {
+    const tabContainer = new FakeElement("tabs");
+    const win = new FakeElement("window");
+    const timers = new Map();
+    let renders = 0;
+    const lifecycle = wireWindowLifecycle({
+      gBrowser: { tabContainer, selectedTab: null },
+      window: win,
+      windowId: 1,
+      workspaces: { syncTab: () => {} },
+      splitView: { getState: () => ({ panes: [] }) },
+      bridge: { isReady: true, saveState: () => {} },
+      onRender: () => {
+        renders += 1;
+      },
+      setTimeoutFn: (fn) => {
+        const id = timers.size + 1;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimeoutFn: (id) => timers.delete(id),
+    });
+
+    tabContainer.dispatchEvent({
+      type: "TabAttrModified",
+      target: { selected: false },
+      detail: { changed: ["image"] },
+    });
+    assert.equal(renders, 1);
+    assert.equal(timers.size, 0);
+    lifecycle.dispose();
+  });
+
+  it("openEssentialItem focuses existing tab across windows and lazily opens + stamps only when closed everywhere", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+
+    const synced = [];
+    const addedTabs = [];
+    let otherWinFocused = 0;
+    const remoteTab = new FakeElement("tab");
+    sessionStore.setTabValue(remoteTab, TAB_KEY_ATTR, "ess-remote");
+
+    const otherGBrowser = {
+      tabs: [remoteTab],
+      selectedTab: null,
+      showTab: (t) => {
+        t.hidden = false;
+      },
+    };
+    const otherWin = {
+      closed: false,
+      gBrowser: otherGBrowser,
+      focus: () => {
+        otherWinFocused += 1;
+      },
+    };
+
+    const currentGBrowser = {
+      tabs: [],
+      selectedTab: null,
+      addTab: (url, opts) => {
+        const t = new FakeElement("tab");
+        t.url = url;
+        t.userContextId = opts?.userContextId ?? 0;
+        t.linkedBrowser = { currentURI: { spec: url } };
+        currentGBrowser.tabs.push(t);
+        addedTabs.push({ url, opts, tab: t });
+        return t;
+      },
+    };
+
+    const workspaces = createBloodhoundWorkspaces({
+      bridge: {
+        isReady: true,
+        listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+        upsertTab: (args) => {
+          synced.push(args);
+          return { ok: true, code: BH_OK };
+        },
+      },
+      sessionStore,
+    });
+
+    // 1. Found in another window -> focuses other window + selects tab, does NOT addTab
+    const resRemote = openEssentialItem(
+      { key: "ess-remote", title: "Mail", url: "https://mail.example", userContextId: 0 },
+      {
+        workspaces,
+        gBrowser: currentGBrowser,
+        windowId: 1,
+        windowEnumerator: () => [otherWin],
+        sessionStore,
+      }
+    );
+    assert.equal(resRemote.action, "focused");
+    assert.equal(otherWinFocused, 1);
+    assert.equal(otherGBrowser.selectedTab, remoteTab);
+    assert.equal(addedTabs.length, 0);
+
+    // 2. Closed in all windows -> lazily opens, stamps bloodhound-tab-key & data-bloodhound-essential="true"
+    let rendered = 0;
+    const resLazy = openEssentialItem(
+      { key: "ess-lazy", title: "Cal", url: "https://cal.example", userContextId: 2 },
+      {
+        workspaces,
+        gBrowser: currentGBrowser,
+        windowId: 1,
+        windowEnumerator: () => [otherWin],
+        sessionStore,
+        onRender: () => {
+          rendered += 1;
+        },
+      }
+    );
+    assert.equal(resLazy.action, "opened");
+    assert.equal(addedTabs.length, 1);
+    assert.equal(addedTabs[0].url, "https://cal.example");
+    assert.equal(addedTabs[0].opts.userContextId, 2);
+    const createdTab = addedTabs[0].tab;
+    assert.equal(sessionStore.getTabValue(createdTab, TAB_KEY_ATTR), "ess-lazy");
+    assert.equal(createdTab.getAttribute("data-bloodhound-essential"), "true");
+    assert.equal(currentGBrowser.selectedTab, createdTab);
+    assert.equal(synced.length, 1);
+    assert.equal(synced[0].key, "ess-lazy");
+    assert.equal(rendered, 1);
+  });
+
+  it("openEssentialItem closes orphaned TabOpen-minted key before syncing lazy Essential", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+
+    const closedKeys = [];
+    const upsertedKeys = [];
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+      upsertTab: (args) => {
+        upsertedKeys.push(args.key);
+        return { ok: true, code: BH_OK };
+      },
+      closeTab: (key) => {
+        closedKeys.push(key);
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const workspaces = createBloodhoundWorkspaces({
+      bridge,
+      sessionStore,
+      generateKey: () => "bh-throwaway-uuid",
+    });
+
+    const gBrowser = {
+      tabs: [],
+      selectedTab: null,
+      addTab: (url, opts) => {
+        const t = new FakeElement("tab");
+        t.url = url;
+        t.userContextId = opts?.userContextId ?? 0;
+        t.linkedBrowser = { currentURI: { spec: url } };
+        gBrowser.tabs.push(t);
+        // Simulate Firefox's synchronous TabOpen event firing inside addTab()
+        workspaces.syncTab(t, 1, { nowMs: Date.now() });
+        return t;
+      },
+    };
+
+    const res = openEssentialItem(
+      { key: "ess-persisted", title: "Mail", url: "https://mail.example", userContextId: 0 },
+      { workspaces, bridge, gBrowser, windowId: 1, sessionStore }
+    );
+
+    assert.equal(res.action, "opened");
+    assert.deepEqual(closedKeys, ["bh-throwaway-uuid"]);
+    assert.equal(sessionStore.getTabValue(res.tab, TAB_KEY_ATTR), "ess-persisted");
+    assert.equal(res.tab.getAttribute("data-bloodhound-essential"), "true");
+    assert.equal(upsertedKeys[upsertedKeys.length - 1], "ess-persisted");
+  });
+
+  it("removeEssentialItem strips data-bloodhound-essential from a tab hosted in another window", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+
+    const essentialCalls = [];
+    const upserts = [];
+    let saves = 0;
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [{ id: 1, name: "Personal", icon: "", color: "", user_context_id: 0 }],
+      setEssential: (...args) => {
+        essentialCalls.push(args);
+        return { ok: true, code: BH_OK };
+      },
+      upsertTab: (args) => {
+        upserts.push(args);
+        return { ok: true, code: BH_OK };
+      },
+      saveState: () => {
+        saves += 1;
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const workspaces = createBloodhoundWorkspaces({ bridge, sessionStore });
+
+    const remoteTab = new FakeElement("tab");
+    remoteTab.setAttribute("data-bloodhound-essential", "true");
+    remoteTab.linkedBrowser = { currentURI: { spec: "https://mail.example" } };
+    sessionStore.setTabValue(remoteTab, TAB_KEY_ATTR, "ess-cross");
+
+    const windowB = {
+      closed: false,
+      windowUtils: { outerWindowID: 22 },
+      gBrowser: { tabs: [remoteTab], selectedTab: remoteTab },
+    };
+    const windowAGBrowser = { tabs: [], selectedTab: null };
+
+    let rendered = 0;
+    const res = removeEssentialItem(
+      { key: "ess-cross", title: "Mail", url: "https://mail.example", userContextId: 0, unloaded: true, tab: null },
+      {
+        workspaces,
+        bridge,
+        gBrowser: windowAGBrowser,
+        windowId: 11,
+        windowEnumerator: () => [windowB],
+        onRender: () => {
+          rendered += 1;
+        },
+      }
+    );
+
+    assert.equal(res.removed, true);
+    assert.equal(res.tab, remoteTab);
+    assert.equal(remoteTab.hasAttribute("data-bloodhound-essential"), false);
+    assert.deepEqual(essentialCalls, [["ess-cross", "Mail", "https://mail.example", 0, false]]);
+    assert.equal(upserts.length, 1);
+    assert.equal(upserts[0].windowId, 22);
+    assert.equal(upserts[0].flags.essential, false);
+    assert.equal(saves, 1);
+    assert.equal(rendered, 1);
+  });
+
+  it("renderTabList groups tabs into folders, hides collapsed children with count badge, and marks active collapsed folder", () => {
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({ "bloodhound-tab-list": tabListEl });
+    const ctrl = createSidebarController({ document: doc, window: new FakeElement("window") });
+
+    const folders = [
+      { id: 1, workspace_id: 1, name: "Research", collapsed: false },
+      { id: 2, workspace_id: 1, name: "Specs", collapsed: true },
+    ];
+    const tabs = [
+      { key: "t1", title: "Paper A", url: "https://a.example", icon: "" },
+      { key: "t2", title: "Spec 1", url: "https://s1.example", icon: "" },
+      { key: "t3", title: "Spec 2", url: "https://s2.example", icon: "" },
+      { key: "t4", title: "Loose Tab", url: "https://loose.example", icon: "" },
+    ];
+    const tabFolderMap = { t1: 1, t2: 2, t3: 2 };
+
+    ctrl.renderTabList(tabs, {
+      activeKey: "t2",
+      folders,
+      tabFolderMap,
+    });
+
+    // Two folder groups rendered above the ungrouped tab row
+    assert.equal(tabListEl.children.length, 3);
+    const group1 = tabListEl.children[0];
+    const group2 = tabListEl.children[1];
+    const ungroupedRow = tabListEl.children[2];
+
+    assert.equal(group1.classList.contains("bloodhound-folder-group"), true);
+    assert.equal(group1.getAttribute("data-folder-id"), "1");
+    assert.equal(group1.getAttribute("data-collapsed"), "false");
+    assert.equal(group1.getAttribute("data-has-active"), "false");
+    assert.equal(group1.querySelectorAll(".bloodhound-folder-chevron")[0].textContent, "▾");
+    assert.equal(group1.querySelectorAll(".bloodhound-folder-name")[0].textContent, "Research");
+    assert.equal(group1.querySelectorAll(".bloodhound-folder-count").length, 0);
+    const group1Children = group1.querySelectorAll(".bloodhound-folder-children")[0];
+    assert.ok(group1Children);
+    assert.equal(group1Children.querySelectorAll(".bloodhound-tab-row").length, 1);
+    assert.equal(
+      group1Children.querySelectorAll(".bloodhound-tab-row")[0].getAttribute("data-tab-key"),
+      "t1"
+    );
+
+    // Collapsed folder hides children, shows tab count badge, and marks data-has-active="true"
+    assert.equal(group2.classList.contains("bloodhound-folder-group"), true);
+    assert.equal(group2.getAttribute("data-folder-id"), "2");
+    assert.equal(group2.getAttribute("data-collapsed"), "true");
+    assert.equal(group2.getAttribute("data-has-active"), "true");
+    const header2 = group2.querySelectorAll(".bloodhound-folder-header")[0];
+    assert.equal(header2.getAttribute("data-has-active"), "true");
+    assert.equal(group2.querySelectorAll(".bloodhound-folder-chevron")[0].textContent, "▸");
+    assert.equal(group2.querySelectorAll(".bloodhound-folder-count")[0].textContent, "2");
+    assert.equal(group2.querySelectorAll(".bloodhound-folder-children").length, 0);
+    assert.equal(group2.querySelectorAll(".bloodhound-tab-row").length, 0);
+
+    // Ungrouped tab renders after folder groups
+    assert.equal(ungroupedRow.classList.contains("bloodhound-tab-row"), true);
+    assert.equal(ungroupedRow.getAttribute("data-tab-key"), "t4");
+  });
+
+  it("wires folder toggle, rename, delete, and + Folder actions in renderTabList", () => {
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({ "bloodhound-tab-list": tabListEl });
+    const ctrl = createSidebarController({ document: doc, window: new FakeElement("window") });
+
+    const toggled = [];
+    const renamed = [];
+    const deleted = [];
+    let createdFolders = 0;
+    let createdTabs = 0;
+
+    const folder = { id: 5, workspace_id: 1, name: "Work", collapsed: false };
+    ctrl.renderTabList([], {
+      folders: [folder],
+      tabFolderMap: {},
+      onToggleFolder: (f) => toggled.push(f.id),
+      onRenameFolder: (f) => renamed.push(f.id),
+      onDeleteFolder: (f) => deleted.push(f.id),
+      onCreateFolder: () => {
+        createdFolders += 1;
+      },
+      onNewTab: () => {
+        createdTabs += 1;
+      },
+    });
+
+    const toggleBtn = tabListEl.querySelectorAll(".bloodhound-folder-toggle")[0];
+    const renameBtn = tabListEl.querySelectorAll(".bloodhound-folder-rename")[0];
+    const deleteBtn = tabListEl.querySelectorAll(".bloodhound-folder-delete")[0];
+    const newTabBtn = tabListEl.querySelectorAll(".bloodhound-new-tab-button")[0];
+    const newFolderBtn = tabListEl.querySelectorAll(".bloodhound-new-folder-button")[0];
+
+    assert.ok(toggleBtn);
+    assert.ok(renameBtn);
+    assert.ok(deleteBtn);
+    assert.ok(newTabBtn);
+    assert.ok(newFolderBtn);
+    assert.equal(renameBtn.textContent, "✎");
+    assert.equal(deleteBtn.textContent, "×");
+    assert.equal(newFolderBtn.textContent, "+ Folder");
+
+    toggleBtn.dispatchEvent({ type: "click" });
+    renameBtn.dispatchEvent({ type: "click" });
+    deleteBtn.dispatchEvent({ type: "click" });
+    newTabBtn.dispatchEvent({ type: "click" });
+    newFolderBtn.dispatchEvent({ type: "click" });
+
+    assert.deepEqual(toggled, [5]);
+    assert.deepEqual(renamed, [5]);
+    assert.deepEqual(deleted, [5]);
+    assert.equal(createdTabs, 1);
+    assert.equal(createdFolders, 1);
+  });
+
+  it("quick-switcher activates folder result by switching to its workspace and expanding it", () => {
+    const overlay = new FakeElement("div", "bloodhound-quick-switcher");
+    overlay.hidden = true;
+    const input = new FakeElement("input", "bloodhound-quick-switcher-input");
+    const resultsEl = new FakeElement("div", "bloodhound-quick-switcher-results");
+    const doc = createFakeDocument({
+      "bloodhound-quick-switcher": overlay,
+      "bloodhound-quick-switcher-input": input,
+      "bloodhound-quick-switcher-results": resultsEl,
+    });
+    const win = new FakeElement("window");
+
+    const switched = [];
+    const collapsedCalls = [];
+    const rendered = [];
+    let saved = 0;
+
+    const bridge = {
+      isReady: true,
+      search: () => [
+        { kind: "folder", id_or_key: "3", title: "Design", subtitle: "Work", score: 80 },
+      ],
+      listFolders: (wsId) =>
+        wsId === 0
+          ? [{ id: 3, workspace_id: 2, name: "Design", collapsed: true }]
+          : [],
+      setFolderCollapsed: (folderId, collapsed) => {
+        collapsedCalls.push({ folderId, collapsed });
+        return { ok: true, code: BH_OK };
+      },
+      saveState: () => {
+        saved += 1;
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    const workspaces = {
+      switchWorkspace: (winId, wsId, gBrowser) => {
+        switched.push({ winId, wsId, gBrowser });
+      },
+      findTabByKey: () => null,
+    };
+    const fakeGBrowser = { selectedTab: null };
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      bridge,
+      onActivateResult: (item) =>
+        activateQuickSwitcherResult(item, {
+          workspaces,
+          bridge,
+          gBrowser: fakeGBrowser,
+          windowId: 9,
+          onRender: (wsId) => rendered.push(wsId),
+        }),
+    });
+    ctrl.init();
+    ctrl.openQuickSwitcher("switch");
+    ctrl.activateSelectedResult();
+
+    assert.deepEqual(switched, [{ winId: 9, wsId: 2, gBrowser: fakeGBrowser }]);
+    assert.deepEqual(collapsedCalls, [{ folderId: 3, collapsed: false }]);
+    assert.deepEqual(rendered, [2]);
+    assert.equal(saved, 1);
+    ctrl.destroy();
+  });
+
+  it("supports HTML5 drag-and-drop reordering on top/bottom halves of tab rows with target folderId", () => {
+    assert.equal(BLOODHOUND_TAB_MIME, "application/x-bloodhound-tab-key");
+
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({ "bloodhound-tab-list": tabListEl });
+    const reordered = [];
+    const ctrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+      onReorderTab: (sourceKey, targetKey, position, targetFolderId) => {
+        reordered.push({ sourceKey, targetKey, position, targetFolderId });
+      },
+    });
+
+    ctrl.renderTabList(
+      [
+        { key: "t1", title: "Alpha", url: "https://a.example", icon: "" },
+        { key: "t2", title: "Beta", url: "https://b.example", icon: "" },
+        { key: "t3", title: "Gamma", url: "https://c.example", icon: "" },
+      ],
+      {
+        activeKey: "t1",
+        folders: [{ id: 7, workspace_id: 1, name: "Work", collapsed: false }],
+        tabFolderMap: { t2: 7 },
+      }
+    );
+
+    const rows = tabListEl.querySelectorAll(".bloodhound-tab-row");
+    assert.equal(rows.length, 3);
+    const folderTabRow = rows.find((r) => r.getAttribute("data-tab-key") === "t2");
+    const ungroupedRow1 = rows.find((r) => r.getAttribute("data-tab-key") === "t1");
+    const ungroupedRow3 = rows.find((r) => r.getAttribute("data-tab-key") === "t3");
+
+    assert.equal(ungroupedRow1.getAttribute("draggable"), "true");
+    assert.equal(folderTabRow.getAttribute("draggable"), "true");
+
+    // Position row rects explicitly for midpoint testing (top=100, height=32 -> midY=116)
+    folderTabRow.getBoundingClientRect = () => ({ top: 100, height: 32, left: 0, width: 220 });
+    ungroupedRow3.getBoundingClientRect = () => ({ top: 200, height: 32, left: 0, width: 220 });
+
+    const dtStore = new Map();
+    const dt = {
+      effectAllowed: "",
+      dropEffect: "",
+      setData: (type, val) => dtStore.set(type, val),
+      // Simulate restricted getData during dragover returning empty string
+      getData: () => "",
+    };
+
+    // Drag t1 onto top half of t2 (inside folder 7)
+    ungroupedRow1.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    assert.equal(ungroupedRow1.getAttribute("data-dragging"), "true");
+    assert.equal(dtStore.get(BLOODHOUND_TAB_MIME), "t1");
+    assert.equal(dtStore.get("text/plain"), "t1");
+
+    const overTop = folderTabRow.dispatchEvent({
+      type: "dragover",
+      clientY: 108,
+      dataTransfer: dt,
+    });
+    assert.equal(overTop.defaultPrevented, true);
+    assert.equal(folderTabRow.getAttribute("data-drop-position"), "before");
+
+    // Drop on top half
+    const dropDt = {
+      getData: (type) => dtStore.get(type) ?? "",
+    };
+    folderTabRow.dispatchEvent({ type: "drop", clientY: 108, dataTransfer: dropDt });
+    assert.equal(folderTabRow.hasAttribute("data-drop-position"), false);
+    assert.equal(ungroupedRow1.hasAttribute("data-dragging"), false);
+
+    // Drag t2 onto bottom half of t3 (ungrouped -> targetFolderId 0)
+    dtStore.clear();
+    folderTabRow.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    ungroupedRow3.dispatchEvent({ type: "dragover", clientY: 224, dataTransfer: dt });
+    assert.equal(ungroupedRow3.getAttribute("data-drop-position"), "after");
+    ungroupedRow3.dispatchEvent({ type: "drop", clientY: 224, dataTransfer: dropDt });
+
+    assert.deepEqual(reordered, [
+      { sourceKey: "t1", targetKey: "t2", position: "before", targetFolderId: 7 },
+      { sourceKey: "t2", targetKey: "t3", position: "after", targetFolderId: 0 },
+    ]);
+    assert.equal(ungroupedRow3.hasAttribute("data-drop-position"), false);
+    assert.equal(folderTabRow.hasAttribute("data-dragging"), false);
+  });
+
+  it("supports dropping tabs on folder headers, pinned/essentials/ungrouped containers, and workspace pills and clears drag attributes", () => {
+    const essentialsEl = new FakeElement("div", "bloodhound-essentials");
+    const pinnedEl = new FakeElement("div", "bloodhound-pinned-tabs");
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const wsBarEl = new FakeElement("div", "bloodhound-workspace-switcher");
+    const doc = createFakeDocument({
+      "bloodhound-essentials": essentialsEl,
+      "bloodhound-pinned-tabs": pinnedEl,
+      "bloodhound-tab-list": tabListEl,
+      "bloodhound-workspace-switcher": wsBarEl,
+    });
+
+    const events = [];
+    const ctrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+      bridge: {
+        listWorkspaces: () => [
+          { id: 1, name: "Personal", color: "blue" },
+          { id: 2, name: "Work", color: "green" },
+        ],
+      },
+      onDropTabOnFolder: (key, folderId) => events.push(["folder", key, folderId]),
+      onDropTabOnUngrouped: (key) => events.push(["ungrouped", key]),
+      onDropTabOnPinned: (key) => events.push(["pinned", key]),
+      onDropTabOnEssentials: (key) => events.push(["essentials", key]),
+      onDropTabOnWorkspace: (key, wsId) => events.push(["workspace", key, wsId]),
+    });
+
+    ctrl.renderEssentials([{ key: "e1", title: "Mail", url: "https://mail.example" }]);
+    ctrl.renderPinnedTabs([{ key: "p1", title: "Spec", url: "https://spec.example" }]);
+    ctrl.renderTabList(
+      [{ key: "t1", title: "Docs", url: "https://docs.example" }],
+      { folders: [{ id: 11, workspace_id: 1, name: "Research", collapsed: false }], tabFolderMap: {} }
+    );
+    ctrl.renderWorkspaces(1);
+
+    const essentialTile = essentialsEl.children[0];
+    const pinnedRow = pinnedEl.children[0];
+    const tabRow = tabListEl.querySelectorAll(".bloodhound-tab-row")[0];
+    const folderHeader = tabListEl.querySelectorAll(".bloodhound-folder-header")[0];
+    const workPill = wsBarEl.querySelectorAll(".bloodhound-workspace-pill")[1];
+
+    assert.equal(essentialTile.getAttribute("draggable"), "true");
+    assert.equal(pinnedRow.getAttribute("draggable"), "true");
+    assert.equal(tabRow.getAttribute("draggable"), "true");
+
+    const makeDT = () => {
+      const store = new Map();
+      return {
+        setData: (k, v) => store.set(k, v),
+        getData: (k) => store.get(k) ?? "",
+      };
+    };
+
+    // 1. Drop tab on folder header
+    let dt = makeDT();
+    tabRow.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    folderHeader.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(folderHeader.getAttribute("data-drop-target"), "true");
+    folderHeader.dispatchEvent({ type: "drop", dataTransfer: dt });
+    assert.equal(folderHeader.hasAttribute("data-drop-target"), false);
+    assert.equal(tabRow.hasAttribute("data-dragging"), false);
+
+    // 2. Drop tab on #bloodhound-pinned-tabs
+    dt = makeDT();
+    tabRow.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    pinnedEl.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(pinnedEl.getAttribute("data-drop-target"), "true");
+    pinnedEl.dispatchEvent({ type: "drop", dataTransfer: dt });
+    assert.equal(pinnedEl.hasAttribute("data-drop-target"), false);
+
+    // 3. Drop pinned tab on #bloodhound-essentials
+    dt = makeDT();
+    pinnedRow.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    essentialsEl.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(essentialsEl.getAttribute("data-drop-target"), "true");
+    essentialsEl.dispatchEvent({ type: "drop", dataTransfer: dt });
+    assert.equal(essentialsEl.hasAttribute("data-drop-target"), false);
+
+    // 4. Drop essential tile on #bloodhound-tab-list (ungrouped background)
+    dt = makeDT();
+    essentialTile.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    tabListEl.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(tabListEl.getAttribute("data-drop-target"), "true");
+    tabListEl.dispatchEvent({ type: "drop", dataTransfer: dt });
+    assert.equal(tabListEl.hasAttribute("data-drop-target"), false);
+
+    // 5. Drop tab on .bloodhound-workspace-pill
+    dt = makeDT();
+    tabRow.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    workPill.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(workPill.getAttribute("data-drop-target"), "true");
+    workPill.dispatchEvent({ type: "drop", dataTransfer: dt });
+    assert.equal(workPill.hasAttribute("data-drop-target"), false);
+
+    // 6. Cancelled drag clears all attributes on dragend
+    dt = makeDT();
+    tabRow.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    workPill.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(tabRow.getAttribute("data-dragging"), "true");
+    assert.equal(workPill.getAttribute("data-drop-target"), "true");
+    tabRow.dispatchEvent({ type: "dragend" });
+    assert.equal(tabRow.hasAttribute("data-dragging"), false);
+    assert.equal(workPill.hasAttribute("data-drop-target"), false);
+
+    assert.deepEqual(events, [
+      ["folder", "t1", 11],
+      ["pinned", "t1"],
+      ["essentials", "p1"],
+      ["ungrouped", "e1"],
+      ["workspace", "t1", 2],
+    ]);
+    ctrl.destroy();
+  });
+
+  it("cross-container workspace drop integration calls moveTabToWorkspace and clears folder membership", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+
+    const folderCalls = [];
+    const closedKeys = [];
+    let saves = 0;
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "", color: "blue", user_context_id: 0 },
+        { id: 2, name: "Work", icon: "", color: "green", user_context_id: 5 },
+      ],
+      upsertTab: () => ({ ok: true, code: BH_OK }),
+      closeTab: (key) => {
+        closedKeys.push(key);
+        return { ok: true, code: BH_OK };
+      },
+      setTabFolder: (key, folderId) => {
+        folderCalls.push({ key, folderId });
+        return { ok: true, code: BH_OK };
+      },
+      setEssential: () => ({ ok: true, code: BH_OK }),
+      saveState: () => {
+        saves += 1;
+        return { ok: true, code: BH_OK };
+      },
+    };
+
+    let nextKey = 1;
+    const workspaces = createBloodhoundWorkspaces({
+      bridge,
+      sessionStore,
+      generateKey: () => `bh-gen-${nextKey++}`,
+    });
+
+    const sourceTab = new FakeElement("tab");
+    sourceTab.label = "Design Doc";
+    sourceTab.userContextId = 0;
+    sourceTab.linkedBrowser = { currentURI: { spec: "https://docs.example/spec" } };
+    sessionStore.setTabValue(sourceTab, TAB_KEY_ATTR, "tab-in-folder");
+
+    const otherTab = new FakeElement("tab");
+    otherTab.label = "Home";
+    otherTab.userContextId = 0;
+    otherTab.linkedBrowser = { currentURI: { spec: "https://home.example" } };
+    sessionStore.setTabValue(otherTab, TAB_KEY_ATTR, "tab-home");
+
+    const addedTabs = [];
+    const removedTabs = [];
+    const gBrowser = {
+      tabs: [sourceTab, otherTab],
+      selectedTab: sourceTab,
+      showTab: (t) => {
+        t.hidden = false;
+      },
+      hideTab: (t) => {
+        t.hidden = true;
+      },
+      addTab: (url, opts) => {
+        const t = new FakeElement("tab");
+        t.url = url;
+        t.userContextId = opts?.userContextId ?? 0;
+        t.linkedBrowser = { currentURI: { spec: url } };
+        gBrowser.tabs.push(t);
+        addedTabs.push({ url, opts, tab: t });
+        return t;
+      },
+      removeTab: (t) => {
+        removedTabs.push(t);
+        const idx = gBrowser.tabs.indexOf(t);
+        if (idx !== -1) {
+          gBrowser.tabs.splice(idx, 1);
+        }
+      },
+    };
+
+    let moveSpyCalls = 0;
+    const origMove = workspaces.moveTabToWorkspace.bind(workspaces);
+    workspaces.moveTabToWorkspace = (...args) => {
+      moveSpyCalls += 1;
+      return origMove(...args);
+    };
+
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const wsBarEl = new FakeElement("div", "bloodhound-workspace-switcher");
+    const doc = createFakeDocument({
+      "bloodhound-tab-list": tabListEl,
+      "bloodhound-workspace-switcher": wsBarEl,
+    });
+
+    let renders = 0;
+    const dragHandlers = createSidebarDragHandlers({
+      workspaces,
+      bridge,
+      gBrowser,
+      windowId: 1,
+      getTabContainerId,
+      onRender: () => {
+        renders += 1;
+      },
+    });
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+      bridge,
+      ...dragHandlers,
+    });
+
+    ctrl.renderTabList(
+      [{ key: "tab-in-folder", title: "Design Doc", url: "https://docs.example/spec" }],
+      {
+        activeKey: "tab-in-folder",
+        folders: [{ id: 9, workspace_id: 1, name: "Specs", collapsed: false }],
+        tabFolderMap: { "tab-in-folder": 9 },
+      }
+    );
+    ctrl.renderWorkspaces(1);
+
+    const tabRow = tabListEl.querySelectorAll(".bloodhound-tab-row")[0];
+    const workPill = wsBarEl.querySelectorAll(".bloodhound-workspace-pill")[1];
+
+    const store = new Map();
+    const dt = {
+      setData: (k, v) => store.set(k, v),
+      getData: (k) => store.get(k) ?? "",
+    };
+    tabRow.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    workPill.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    workPill.dispatchEvent({ type: "drop", dataTransfer: dt });
+
+    assert.equal(moveSpyCalls, 1);
+    assert.equal(addedTabs.length, 1);
+    assert.equal(addedTabs[0].opts.userContextId, 5);
+    assert.deepEqual(removedTabs, [sourceTab]);
+    assert.deepEqual(closedKeys, ["tab-in-folder"]);
+    // Folder membership cleared for both old key and reopened key
+    assert.ok(folderCalls.some((c) => c.key === "tab-in-folder" && c.folderId === 0));
+    assert.ok(folderCalls.some((c) => c.key === "bh-gen-1" && c.folderId === 0));
+    assert.equal(saves, 1);
+    assert.equal(renders, 1);
+
+    // Verify reorder (moveTabTo + setTabFolder), pin, unpin, and essentials handlers
+    const movedCalls = [];
+    const pinnedCalls = [];
+    const unpinnedCalls = [];
+    const essentialCalls = [];
+    const tA = new FakeElement("tab");
+    tA.label = "A";
+    tA.pinned = false;
+    tA.linkedBrowser = { currentURI: { spec: "https://a.example" } };
+    sessionStore.setTabValue(tA, TAB_KEY_ATTR, "tab-a");
+
+    const tB = new FakeElement("tab");
+    tB.label = "B";
+    tB.pinned = false;
+    tB.linkedBrowser = { currentURI: { spec: "https://b.example" } };
+    sessionStore.setTabValue(tB, TAB_KEY_ATTR, "tab-b");
+
+    const reorderGBrowser = {
+      tabs: [tA, tB],
+      selectedTab: tA,
+      moveTabTo: (tab, idx) => {
+        movedCalls.push({ key: sessionStore.getTabValue(tab, TAB_KEY_ATTR), idx });
+      },
+      pinTab: (tab) => {
+        tab.pinned = true;
+        pinnedCalls.push(sessionStore.getTabValue(tab, TAB_KEY_ATTR));
+      },
+      unpinTab: (tab) => {
+        tab.pinned = false;
+        unpinnedCalls.push(sessionStore.getTabValue(tab, TAB_KEY_ATTR));
+      },
+    };
+    const reorderBridge = {
+      ...bridge,
+      setEssential: (...args) => {
+        essentialCalls.push(args);
+        return { ok: true, code: BH_OK };
+      },
+    };
+    const ops = createSidebarDragHandlers({
+      workspaces,
+      bridge: reorderBridge,
+      gBrowser: reorderGBrowser,
+      windowId: 1,
+      getTabContainerId,
+    });
+    assert.equal(ops.onReorderTab("tab-a", "tab-b", "after", 4), true);
+    assert.deepEqual(movedCalls, [{ key: "tab-a", idx: 1 }]);
+    assert.ok(folderCalls.some((c) => c.key === "tab-a" && c.folderId === 4));
+    assert.equal(ops.onDropTabOnPinned("tab-a"), true);
+    assert.deepEqual(pinnedCalls, ["tab-a"]);
+    assert.equal(ops.onDropTabOnUngrouped("tab-a"), true);
+    assert.deepEqual(unpinnedCalls, ["tab-a"]);
+    assert.equal(ops.onDropTabOnEssentials("tab-b"), true);
+    assert.equal(tB.getAttribute("data-bloodhound-essential"), "true");
+    assert.equal(essentialCalls.length, 1);
+    assert.equal(essentialCalls[0][0], "tab-b");
+    assert.equal(essentialCalls[0][4], true);
+
+    // Dropping a foldered tab onto a pinned tab row pins it AND clears folder_id to 0
+    const folderClearStart = folderCalls.length;
+    const tPinnedTarget = new FakeElement("tab");
+    tPinnedTarget.label = "Pinned Target";
+    tPinnedTarget.pinned = true;
+    tPinnedTarget.linkedBrowser = { currentURI: { spec: "https://pinned.example" } };
+    sessionStore.setTabValue(tPinnedTarget, TAB_KEY_ATTR, "tab-pinned-target");
+    tA.pinned = false;
+    reorderGBrowser.tabs = [tPinnedTarget, tA, tB];
+    assert.equal(ops.onReorderTab("tab-a", "tab-pinned-target", "after", 9), true);
+    assert.equal(tA.pinned, true);
+    assert.ok(
+      folderCalls
+        .slice(folderClearStart)
+        .some((c) => c.key === "tab-a" && c.folderId === 0)
+    );
+
+    // Degraded bridge safety: handlers must not throw when bridge is unavailable
+    const degradedHandlers = createSidebarDragHandlers({
+      workspaces,
+      bridge: null,
+      gBrowser,
+      windowId: 1,
+      getTabContainerId,
+    });
+    assert.doesNotThrow(() => degradedHandlers.onDropTabOnFolder("tab-home", 9));
+    assert.doesNotThrow(() => degradedHandlers.onDropTabOnUngrouped("tab-home"));
+    assert.doesNotThrow(() => degradedHandlers.onDropTabOnPinned("tab-home"));
+    assert.doesNotThrow(() => degradedHandlers.onDropTabOnEssentials("tab-home"));
+    assert.doesNotThrow(() => degradedHandlers.onDropTabOnWorkspace("tab-home", 2));
+    ctrl.destroy();
+  });
+
+  it("dragleave to a child element preserves drop indicators on tab rows and folder headers", () => {
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const doc = createFakeDocument({ "bloodhound-tab-list": tabListEl });
+    const ctrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+      onReorderTab: () => {},
+    });
+
+    ctrl.renderTabList(
+      [
+        { key: "t1", title: "Alpha", url: "https://a.example", icon: "" },
+        { key: "t2", title: "Beta", url: "https://b.example", icon: "" },
+      ],
+      {
+        activeKey: "t1",
+        folders: [{ id: 3, workspace_id: 1, name: "Docs", collapsed: false }],
+        tabFolderMap: {},
+      }
+    );
+
+    const rows = tabListEl.querySelectorAll(".bloodhound-tab-row");
+    const row1 = rows[0];
+    const row2 = rows[1];
+    const row2ChildBtn = row2.querySelectorAll(".bloodhound-tab-item")[0];
+    const folderHeader = tabListEl.querySelectorAll(".bloodhound-folder-header")[0];
+    const folderChildToggle = folderHeader.querySelectorAll(".bloodhound-folder-toggle")[0];
+
+    row2.getBoundingClientRect = () => ({ top: 100, height: 32, left: 0, width: 220 });
+
+    const store = new Map();
+    const dt = {
+      setData: (k, v) => store.set(k, v),
+      getData: (k) => store.get(k) ?? "",
+    };
+
+    row1.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+
+    // Hover row2 -> dragleave into its child button must NOT clear data-drop-position
+    row2.dispatchEvent({ type: "dragover", clientY: 106, dataTransfer: dt });
+    assert.equal(row2.getAttribute("data-drop-position"), "before");
+    row2.dispatchEvent({ type: "dragleave", relatedTarget: row2ChildBtn });
+    assert.equal(row2.getAttribute("data-drop-position"), "before");
+    // Leaving row2 to an outside node clears data-drop-position
+    row2.dispatchEvent({ type: "dragleave", relatedTarget: tabListEl });
+    assert.equal(row2.hasAttribute("data-drop-position"), false);
+
+    // Hover folderHeader -> dragleave into its child toggle must NOT clear data-drop-target
+    folderHeader.dispatchEvent({ type: "dragover", dataTransfer: dt });
+    assert.equal(folderHeader.getAttribute("data-drop-target"), "true");
+    folderHeader.dispatchEvent({ type: "dragleave", relatedTarget: folderChildToggle });
+    assert.equal(folderHeader.getAttribute("data-drop-target"), "true");
+    // Leaving folderHeader to an outside node clears data-drop-target
+    folderHeader.dispatchEvent({ type: "dragleave", relatedTarget: tabListEl });
+    assert.equal(folderHeader.hasAttribute("data-drop-target"), false);
+
+    row1.dispatchEvent({ type: "dragend" });
+    ctrl.destroy();
+  });
+
+  it("switches workspaces with Accel+1..9 on macOS and Linux/Windows and ignores out-of-range digits", () => {
+    const bridge = {
+      listWorkspaces: () => [
+        { id: 10, name: "Work" },
+        { id: 20, name: "Personal" },
+      ],
+    };
+
+    // macOS (metaKey)
+    const macWin = new FakeElement("window");
+    const macSwitched = [];
+    const macCtrl = createSidebarController({
+      document: createFakeDocument({ "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar") }),
+      window: macWin,
+      isMac: true,
+      bridge,
+      onSwitchWorkspace: (id) => macSwitched.push(id),
+    });
+    macCtrl.init();
+
+    macWin.dispatchEvent({ type: "keydown", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: "Digit1", key: "1" });
+    macWin.dispatchEvent({ type: "keydown", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: "Digit2", key: "2" });
+    macWin.dispatchEvent({ type: "keydown", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: "Digit9", key: "9" });
+    assert.deepEqual(macSwitched, [10, 20]);
+    macCtrl.destroy();
+
+    // Linux/Windows (ctrlKey)
+    const linWin = new FakeElement("window");
+    const linSwitched = [];
+    const linCtrl = createSidebarController({
+      document: createFakeDocument({ "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar") }),
+      window: linWin,
+      isMac: false,
+      bridge,
+      onSwitchWorkspace: (id) => linSwitched.push(id),
+    });
+    linCtrl.init();
+
+    linWin.dispatchEvent({ type: "keydown", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, code: "Digit2", key: "2" });
+    linWin.dispatchEvent({ type: "keydown", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, code: "Digit1", key: "1" });
+    linWin.dispatchEvent({ type: "keydown", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, code: "Digit9", key: "9" });
+    assert.deepEqual(linSwitched, [20, 10]);
+    linCtrl.destroy();
+  });
+
+  it("cycles workspaces with wrap-around via Accel+Alt+ArrowLeft and ArrowRight", () => {
+    const wsBar = new FakeElement("div", "bloodhound-workspace-switcher");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar"),
+      "bloodhound-workspace-switcher": wsBar,
+    });
+    const win = new FakeElement("window");
+    const switched = [];
+    const bridge = {
+      listWorkspaces: () => [
+        { id: 1, name: "One" },
+        { id: 2, name: "Two" },
+        { id: 3, name: "Three" },
+      ],
+    };
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      isMac: true,
+      bridge,
+      onSwitchWorkspace: (id) => switched.push(id),
+    });
+    ctrl.init();
+    ctrl.renderWorkspaces(1);
+
+    // ArrowRight wraps 1 -> 2 -> 3 -> 1
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    // ArrowLeft wraps 1 -> 3
+    win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "ArrowLeft", key: "ArrowLeft" });
+    assert.deepEqual(switched, [2, 3, 1, 3]);
+    ctrl.destroy();
+
+    // Explicit onCycleWorkspace callback receives +1 / -1
+    const deltas = [];
+    const win2 = new FakeElement("window");
+    const ctrl2 = createSidebarController({
+      document: doc,
+      window: win2,
+      isMac: false,
+      onCycleWorkspace: (delta) => deltas.push(delta),
+    });
+    ctrl2.init();
+    win2.dispatchEvent({ type: "keydown", ctrlKey: true, altKey: true, metaKey: false, shiftKey: false, code: "ArrowRight", key: "ArrowRight" });
+    win2.dispatchEvent({ type: "keydown", ctrlKey: true, altKey: true, metaKey: false, shiftKey: false, code: "ArrowLeft", key: "ArrowLeft" });
+    assert.deepEqual(deltas, [1, -1]);
+    ctrl2.destroy();
+  });
+
+  it("Accel+Shift+C triggers onCopyActiveUrl and shows a 1400ms Copied URL toast", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const wsBar = new FakeElement("div", "bloodhound-workspace-switcher");
+    sidebar.appendChild(wsBar);
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-workspace-switcher": wsBar,
+    });
+    const win = new FakeElement("window");
+    let copyCalls = 0;
+    const timers = new Map();
+    let nextTimerId = 1;
+
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      isMac: true,
+      onCopyActiveUrl: () => {
+        copyCalls += 1;
+        return true;
+      },
+      setTimeoutFn: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeoutFn: (id) => timers.delete(id),
+    });
+    ctrl.init();
+
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      shiftKey: true,
+      altKey: false,
+      ctrlKey: false,
+      code: "KeyC",
+      key: "C",
+    });
+
+    assert.equal(copyCalls, 1);
+    const toast = sidebar.querySelectorAll("#bloodhound-toast")[0] ?? doc.getElementById("bloodhound-toast");
+    assert.ok(toast, "expected #bloodhound-toast to be created inside sidebar");
+    assert.equal(toast.textContent, "Copied URL");
+    assert.equal(toast.hidden, false);
+    assert.equal(timers.size, 1);
+    const [{ fn, ms }] = [...timers.values()];
+    assert.equal(ms, 1400);
+
+    // Firing the 1400ms timer hides the toast
+    fn();
+    assert.equal(toast.hidden, true);
+    ctrl.destroy();
+  });
+
+  it("Accel+Alt+P triggers onTogglePinActiveTab on macOS and Linux/Windows", () => {
+    const doc = createFakeDocument({ "bloodhound-sidebar": new FakeElement("aside", "bloodhound-sidebar") });
+    let toggles = 0;
+
+    const macWin = new FakeElement("window");
+    const macCtrl = createSidebarController({
+      document: doc,
+      window: macWin,
+      isMac: true,
+      onTogglePinActiveTab: () => {
+        toggles += 1;
+      },
+    });
+    macCtrl.init();
+    macWin.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyP",
+      key: "π",
+    });
+    assert.equal(toggles, 1);
+    macCtrl.destroy();
+
+    const linWin = new FakeElement("window");
+    const linCtrl = createSidebarController({
+      document: doc,
+      window: linWin,
+      isMac: false,
+      onTogglePinActiveTab: () => {
+        toggles += 1;
+      },
+    });
+    linCtrl.init();
+    linWin.dispatchEvent({
+      type: "keydown",
+      ctrlKey: true,
+      altKey: true,
+      metaKey: false,
+      shiftKey: false,
+      code: "KeyP",
+      key: "p",
+    });
+    assert.equal(toggles, 2);
+    linCtrl.destroy();
+  });
+
+  it("persists collapsed rail mode across restarts and restores collapsed when exiting compact", () => {
+    assert.equal(SIDEBAR_COLLAPSED_PREF, "bloodhound.sidebar.collapsedMode");
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const compactBtn = new FakeElement("button", "bloodhound-compact-toggle");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-compact-toggle": compactBtn,
+    });
+    const win = new FakeElement("window");
+    const prefs = new Map([
+      [SIDEBAR_COMPACT_PREF, false],
+      [SIDEBAR_COLLAPSED_PREF, false],
+    ]);
+
+    const makeCtrl = () =>
+      createSidebarController({
+        document: doc,
+        window: win,
+        isMac: true,
+        getBoolPref: (name, fallback) => (prefs.has(name) ? prefs.get(name) : fallback),
+        setBoolPref: (name, value) => prefs.set(name, Boolean(value)),
+      });
+
+    // Startup: expanded when both prefs are false
+    const c1 = makeCtrl();
+    c1.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+
+    // Accel+Alt+B toggles expanded -> collapsed and persists collapsedMode = true
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyB",
+      key: "∫",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), true);
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), false);
+
+    // Entering compact (Accel+Alt+S) from collapsed preserves collapsedMode = true
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyS",
+      key: "ß",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), true);
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), true);
+
+    // Exiting compact (Accel+Alt+S) restores collapsed
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyS",
+      key: "ß",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    assert.equal(prefs.get(SIDEBAR_COMPACT_PREF), false);
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), true);
+    c1.destroy();
+
+    // Startup restores collapsed when compactMode is false and collapsedMode is true
+    const c2 = makeCtrl();
+    c2.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    assert.equal(sidebar.getAttribute("data-revealed"), "true");
+
+    // Accel+Alt+B toggles collapsed -> expanded
+    win.dispatchEvent({
+      type: "keydown",
+      metaKey: true,
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      code: "KeyB",
+      key: "∫",
+    });
+    assert.equal(sidebar.getAttribute("data-mode"), "expanded");
+    assert.equal(prefs.get(SIDEBAR_COLLAPSED_PREF), false);
+    c2.destroy();
+
+    // Startup prefers compact over collapsed when both prefs are true
+    prefs.set(SIDEBAR_COMPACT_PREF, true);
+    prefs.set(SIDEBAR_COLLAPSED_PREF, true);
+    const c3 = makeCtrl();
+    c3.init();
+    assert.equal(sidebar.getAttribute("data-mode"), "compact");
+    // Clicking compact toggle exits compact into collapsed
+    compactBtn.dispatchEvent({ type: "click" });
+    assert.equal(sidebar.getAttribute("data-mode"), "collapsed");
+    c3.destroy();
+  });
+
+  it("all new keyboard shortcuts execute safely without throwing when bridge is null", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const doc = createFakeDocument({ "bloodhound-sidebar": sidebar });
+    const win = new FakeElement("window");
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      isMac: true,
+      bridge: null,
+    });
+    ctrl.init();
+
+    assert.doesNotThrow(() => {
+      win.dispatchEvent({ type: "keydown", metaKey: true, code: "Digit1", key: "1" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, code: "Digit9", key: "9" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "ArrowLeft", key: "ArrowLeft" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "ArrowRight", key: "ArrowRight" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, shiftKey: true, code: "KeyC", key: "C" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "KeyP", key: "π" });
+      win.dispatchEvent({ type: "keydown", metaKey: true, altKey: true, code: "KeyB", key: "∫" });
+    });
+    ctrl.destroy();
+  });
+
+  it("auto-expands a collapsed folder when a tab is dropped onto it", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+    const t1 = new FakeElement("tab");
+    t1.label = "Tab 1";
+    t1.pinned = false;
+    t1.linkedBrowser = { currentURI: { spec: "https://one.example" } };
+    sessionStore.setTabValue(t1, TAB_KEY_ATTR, "tab-1");
+
+    const folderCalls = [];
+    const collapsedCalls = [];
+    let saved = 0;
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [{ id: 1, name: "Personal", icon: "home", color: "grey", user_context_id: 0 }],
+      setTabFolder: (key, folderId) => {
+        folderCalls.push({ key, folderId });
+        return { ok: true, code: BH_OK };
+      },
+      setFolderCollapsed: (folderId, collapsed) => {
+        collapsedCalls.push({ folderId, collapsed });
+        return { ok: true, code: BH_OK };
+      },
+      saveState: () => {
+        saved += 1;
+      },
+    };
+    const workspaces = createBloodhoundWorkspaces({ bridge, sessionStore });
+    const gBrowser = { tabs: [t1], selectedTab: t1 };
+    const handlers = createSidebarDragHandlers({
+      workspaces,
+      bridge,
+      gBrowser,
+      windowId: 1,
+      getTabContainerId: () => 0,
+    });
+
+    assert.equal(handlers.onDropTabOnFolder("tab-1", 7), true);
+    assert.deepEqual(folderCalls, [{ key: "tab-1", folderId: 7 }]);
+    assert.deepEqual(collapsedCalls, [{ folderId: 7, collapsed: false }]);
+    assert.equal(saved, 1);
+  });
+
+  it("same-container workspace move shows tab only in target workspace sidebar section", () => {
+    const tabValues = new WeakMap();
+    const sessionStore = {
+      getTabValue: (t, k) => tabValues.get(t)?.get(k) ?? "",
+      setTabValue: (t, k, v) => {
+        if (!tabValues.has(t)) {
+          tabValues.set(t, new Map());
+        }
+        tabValues.get(t).set(k, v);
+      },
+    };
+    const bridge = {
+      isReady: true,
+      listWorkspaces: () => [
+        { id: 1, name: "Personal", icon: "home", color: "grey", user_context_id: 0 },
+        { id: 2, name: "Side Project", icon: "code", color: "blue", user_context_id: 0 },
+      ],
+      registerTab: () => ({ ok: true, code: BH_OK }),
+      moveTabToWorkspace: () => ({ ok: true, code: BH_OK }),
+      saveState: () => {},
+    };
+    const workspaces = createBloodhoundWorkspaces({ bridge, sessionStore });
+
+    const tabA = new FakeElement("tab");
+    tabA.label = "Tab A";
+    tabA.userContextId = 0;
+    tabA.linkedBrowser = { currentURI: { spec: "https://a.example" } };
+    sessionStore.setTabValue(tabA, TAB_KEY_ATTR, "tab-a");
+
+    const tabB = new FakeElement("tab");
+    tabB.label = "Tab B";
+    tabB.userContextId = 0;
+    tabB.linkedBrowser = { currentURI: { spec: "https://b.example" } };
+    sessionStore.setTabValue(tabB, TAB_KEY_ATTR, "tab-b");
+
+    const gBrowser = {
+      tabs: [tabA, tabB],
+      selectedTab: tabA,
+      showTab: (t) => {
+        t.hidden = false;
+      },
+      hideTab: (t) => {
+        t.hidden = true;
+      },
+    };
+
+    workspaces.syncTab(tabA, 1);
+    workspaces.syncTab(tabB, 1);
+    const moved = workspaces.moveTabToWorkspace(tabB, 2, 1, gBrowser);
+    assert.equal(moved.ok, true);
+    assert.equal(workspaces.getWorkspaceForTab(tabA), 1);
+    assert.equal(workspaces.getWorkspaceForTab(tabB), 2);
+
+    const ws1 = collectSidebarSections(gBrowser.tabs, 1, {
+      getTabKey: (tab) => workspaces.getTabKey(tab),
+      getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+      getWorkspaceForTab: (tab) => workspaces.getWorkspaceForTab(tab),
+    });
+    const ws2 = collectSidebarSections(gBrowser.tabs, 2, {
+      getTabKey: (tab) => workspaces.getTabKey(tab),
+      getWorkspaceForContainer: (cid) => workspaces.getWorkspaceForContainer(cid),
+      getWorkspaceForTab: (tab) => workspaces.getWorkspaceForTab(tab),
+    });
+
+    assert.deepEqual(
+      ws1.regularTabs.map((t) => t.key),
+      ["tab-a"]
+    );
+    assert.deepEqual(
+      ws2.regularTabs.map((t) => t.key),
+      ["tab-b"]
+    );
+  });
+
+  it("sets data-tab-dragging on #bloodhound-sidebar during dragstart and clears on drop and dragend", () => {
+    const sidebar = new FakeElement("aside", "bloodhound-sidebar");
+    const tabListEl = new FakeElement("div", "bloodhound-tab-list");
+    const pinnedEl = new FakeElement("div", "bloodhound-pinned-tabs");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-tab-list": tabListEl,
+      "bloodhound-pinned-tabs": pinnedEl,
+    });
+    let droppedOnPinned = null;
+    const ctrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+      onDropTabOnPinned: (key) => {
+        droppedOnPinned = key;
+      },
+    });
+    ctrl.renderPinnedTabs([]);
+    ctrl.renderTabList([
+      { key: "tab-1", title: "One", url: "https://one.example" },
+    ]);
+
+    const row = tabListEl.children[0];
+    const dt = {
+      data: new Map(),
+      types: [],
+      setData(type, val) {
+        this.data.set(type, val);
+        if (!this.types.includes(type)) {
+          this.types.push(type);
+        }
+      },
+      getData(type) {
+        return this.data.get(type) ?? "";
+      },
+    };
+
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), null);
+    row.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), "true");
+
+    // Clearing on dragend
+    row.dispatchEvent({ type: "dragend" });
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), null);
+
+    // Clearing on drop
+    row.dispatchEvent({ type: "dragstart", dataTransfer: dt });
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), "true");
+    pinnedEl.dispatchEvent({
+      type: "drop",
+      dataTransfer: dt,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(droppedOnPinned, "tab-1");
+    assert.equal(sidebar.getAttribute("data-tab-dragging"), null);
     ctrl.destroy();
   });
 });

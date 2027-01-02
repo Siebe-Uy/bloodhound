@@ -247,6 +247,14 @@ export function createBloodhoundBridge(deps = {}) {
           );
         }
 
+        const tryDeclare = (name, ...args) => {
+          try {
+            return lib.declare(name, ...args);
+          } catch {
+            return null;
+          }
+        };
+
         state.syms = {
           bh_abi_version: bhAbiVersion,
           bh_init: lib.declare("bh_init", abi, u64, cstr),
@@ -337,6 +345,66 @@ export function createBloodhoundBridge(deps = {}) {
             cstr,
             u64,
             cstr,
+            u64
+          ),
+          bh_essential_list_json: tryDeclare(
+            "bh_essential_list_json",
+            abi,
+            cstr,
+            u64
+          ),
+          bh_folder_create: tryDeclare(
+            "bh_folder_create",
+            abi,
+            i32,
+            u64,
+            u64,
+            cstr,
+            u64Ptr
+          ),
+          bh_folder_rename: tryDeclare(
+            "bh_folder_rename",
+            abi,
+            i32,
+            u64,
+            u64,
+            cstr
+          ),
+          bh_folder_set_collapsed: tryDeclare(
+            "bh_folder_set_collapsed",
+            abi,
+            i32,
+            u64,
+            u64,
+            u32
+          ),
+          bh_folder_delete: tryDeclare(
+            "bh_folder_delete",
+            abi,
+            i32,
+            u64,
+            u64
+          ),
+          bh_folder_list_json: tryDeclare(
+            "bh_folder_list_json",
+            abi,
+            cstr,
+            u64,
+            u64
+          ),
+          bh_tab_set_folder: tryDeclare(
+            "bh_tab_set_folder",
+            abi,
+            i32,
+            u64,
+            cstr,
+            u64
+          ),
+          bh_tab_folders_json: tryDeclare(
+            "bh_tab_folders_json",
+            abi,
+            cstr,
+            u64,
             u64
           ),
         };
@@ -481,6 +549,112 @@ export function createBloodhoundBridge(deps = {}) {
         )
       );
       return { ok: code === BH_OK, code };
+    },
+
+    listEssentials() {
+      if (!state.ok || !state.syms?.bh_essential_list_json) {
+        return [];
+      }
+      const ptr = state.syms.bh_essential_list_json(state.handle);
+      const parsed = readAndFreeJson(ptr, []);
+      return Array.isArray(parsed) ? parsed : [];
+    },
+
+    createFolder(workspaceId, name) {
+      if (!state.ok || !state.syms?.bh_folder_create) {
+        return { ok: false, code: BH_ERR.INVALID_HANDLE, id: null };
+      }
+      const outId = new state.ctypes.uint64_t(0);
+      const code = toSafeNumber(
+        state.syms.bh_folder_create(
+          state.handle,
+          Number(workspaceId),
+          String(name ?? ""),
+          outId.address()
+        )
+      );
+      if (code !== BH_OK) {
+        return { ok: false, code, id: null };
+      }
+      return { ok: true, code: BH_OK, id: toSafeNumber(outId.value) };
+    },
+
+    renameFolder(folderId, name) {
+      if (!state.ok || !state.syms?.bh_folder_rename) {
+        return { ok: false, code: BH_ERR.INVALID_HANDLE };
+      }
+      const code = toSafeNumber(
+        state.syms.bh_folder_rename(
+          state.handle,
+          Number(folderId),
+          String(name ?? "")
+        )
+      );
+      return { ok: code === BH_OK, code };
+    },
+
+    setFolderCollapsed(folderId, collapsed) {
+      if (!state.ok || !state.syms?.bh_folder_set_collapsed) {
+        return { ok: false, code: BH_ERR.INVALID_HANDLE };
+      }
+      const code = toSafeNumber(
+        state.syms.bh_folder_set_collapsed(
+          state.handle,
+          Number(folderId),
+          collapsed ? 1 : 0
+        )
+      );
+      return { ok: code === BH_OK, code };
+    },
+
+    deleteFolder(folderId) {
+      if (!state.ok || !state.syms?.bh_folder_delete) {
+        return { ok: false, code: BH_ERR.INVALID_HANDLE };
+      }
+      const code = toSafeNumber(
+        state.syms.bh_folder_delete(state.handle, Number(folderId))
+      );
+      return { ok: code === BH_OK, code };
+    },
+
+    listFolders(workspaceId = 0) {
+      if (!state.ok || !state.syms?.bh_folder_list_json) {
+        return [];
+      }
+      const ptr = state.syms.bh_folder_list_json(
+        state.handle,
+        Number(workspaceId)
+      );
+      const parsed = readAndFreeJson(ptr, []);
+      return Array.isArray(parsed) ? parsed : [];
+    },
+
+    setTabFolder(key, folderId) {
+      if (!state.ok || !state.syms?.bh_tab_set_folder) {
+        return { ok: false, code: BH_ERR.INVALID_HANDLE };
+      }
+      const code = toSafeNumber(
+        state.syms.bh_tab_set_folder(
+          state.handle,
+          String(key ?? ""),
+          Number(folderId ?? 0)
+        )
+      );
+      return { ok: code === BH_OK, code };
+    },
+
+    getTabFolders(workspaceId = 0) {
+      if (!state.ok || !state.syms?.bh_tab_folders_json) {
+        return {};
+      }
+      const ptr = state.syms.bh_tab_folders_json(
+        state.handle,
+        Number(workspaceId)
+      );
+      const parsed = readAndFreeJson(ptr, {});
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed
+        : {};
     },
 
     mutateSplit(windowId, workspaceId, op) {

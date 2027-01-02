@@ -213,6 +213,18 @@ export function createBloodhoundWorkspaces(deps = {}) {
       return liveCidToWs.get(userContextId) ?? defaultWorkspaceId;
     },
 
+    getWorkspaceForTab(tab) {
+      if (workspacesById.size === 0) {
+        loadWorkspaces();
+      }
+      const key = manager.getTabKey(tab);
+      return (
+        (key ? tabWorkspaceByKey.get(key) : undefined) ??
+        liveCidToWs.get(getTabContainerId(tab)) ??
+        defaultWorkspaceId
+      );
+    },
+
     getTabKey(tab) {
       return readTabValue(getSS(), tab, TAB_KEY_ATTR);
     },
@@ -354,9 +366,17 @@ export function createBloodhoundWorkspaces(deps = {}) {
       if (workspacesById.size === 0) {
         loadWorkspaces();
       }
+      const essentials = bridge?.listEssentials?.() ?? [];
+      const essentialKeys = new Set(
+        essentials.map((e) => e?.key).filter(Boolean)
+      );
       const tabs = gBrowser?.tabs ?? [];
       const synced = [];
       for (const tab of tabs) {
+        const key = manager.ensureTabKey(tab);
+        if (essentialKeys.has(key)) {
+          tab.setAttribute?.("data-bloodhound-essential", "true");
+        }
         synced.push(manager.syncTab(tab, windowId));
       }
       return synced;
@@ -465,6 +485,186 @@ export function createBloodhoundWorkspaces(deps = {}) {
       for (const tab of tabs) {
         if (manager.getTabKey(tab) === key) {
           return tab;
+        }
+      }
+      return null;
+    },
+
+    moveTabToWorkspace(tab, targetWorkspaceId, windowId, gBrowser, opts = {}) {
+      if (!tab) {
+        return { ok: false, tab: null, reopened: false };
+      }
+      if (workspacesById.size === 0) {
+        loadWorkspaces();
+      }
+      if (!workspacesById.has(targetWorkspaceId)) {
+        return { ok: false, tab, reopened: false };
+      }
+
+      const oldKey = manager.ensureTabKey(tab);
+      const currentCid = getTabContainerId(tab);
+      const targetCid = manager.getContainerForWorkspace(targetWorkspaceId);
+      const activeWorkspaceId = manager.getActiveWorkspaceId(windowId);
+
+      const selectFallbackInActiveWorkspace = (excludeTabs) => {
+        if (!gBrowser) {
+          return;
+        }
+        const tabs = gBrowser.tabs ?? [];
+        const candidate = tabs.find((t) => {
+          if (excludeTabs.has(t)) {
+            return false;
+          }
+          if (isTabEssential(t)) {
+            return true;
+          }
+          const k = manager.getTabKey(t);
+          const wsId =
+            tabWorkspaceByKey.get(k) ??
+            liveCidToWs.get(getTabContainerId(t)) ??
+            defaultWorkspaceId;
+          return wsId === activeWorkspaceId;
+        });
+        if (candidate) {
+          setTabVisibility(gBrowser, candidate, true);
+          gBrowser.selectedTab = candidate;
+        } else if (typeof gBrowser.addTab === "function") {
+          const activeCid = manager.getContainerForWorkspace(activeWorkspaceId);
+          const created = gBrowser.addTab("about:newtab", {
+            userContextId: activeCid,
+            triggeringPrincipal:
+              globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.(),
+          });
+          if (created) {
+            manager.syncTab(created, windowId, { workspaceId: activeWorkspaceId });
+            setTabVisibility(gBrowser, created, true);
+            gBrowser.selectedTab = created;
+          }
+        }
+      };
+
+      if (currentCid === targetCid) {
+        bridge?.setTabFolder?.(oldKey, 0);
+        tabWorkspaceByKey.set(oldKey, targetWorkspaceId);
+        manager.syncTab(tab, windowId, { workspaceId: targetWorkspaceId });
+        if (gBrowser) {
+          if (
+            targetWorkspaceId !== activeWorkspaceId &&
+            !isTabEssential(tab) &&
+            gBrowser.selectedTab === tab
+          ) {
+            selectFallbackInActiveWorkspace(new Set([tab]));
+          }
+          manager.applyVisibility(gBrowser, activeWorkspaceId);
+        }
+        return { ok: true, tab, reopened: false };
+      }
+
+      if (typeof gBrowser?.addTab !== "function") {
+        return { ok: false, tab, reopened: false };
+      }
+
+      const url = opts.url || getTabUrl(tab) || "about:blank";
+      const title = opts.title ?? tab.label ?? "";
+      const wasSelected = gBrowser.selectedTab === tab;
+      const wasPinned = Boolean(tab.pinned);
+
+      const addTabOpts = {
+        ...(opts.addTabOptions ?? {}),
+        userContextId: targetCid,
+      };
+      if (!addTabOpts.triggeringPrincipal) {
+        const principal =
+          globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.();
+        if (principal) {
+          addTabOpts.triggeringPrincipal = principal;
+        }
+      }
+
+      const newTab = gBrowser.addTab(url, addTabOpts);
+      if (!newTab) {
+        return { ok: false, tab, reopened: false };
+      }
+      bridge?.setTabFolder?.(oldKey, 0);
+      if (wasPinned && typeof gBrowser.pinTab === "function") {
+        gBrowser.pinTab(newTab);
+      }
+
+      const newKey = manager.ensureTabKey(newTab);
+      tabWorkspaceByKey.set(newKey, targetWorkspaceId);
+      manager.syncTab(newTab, windowId, {
+        workspaceId: targetWorkspaceId,
+        title,
+        url,
+      });
+      bridge?.setTabFolder?.(newKey, 0);
+
+      if (wasSelected) {
+        if (targetWorkspaceId === activeWorkspaceId) {
+          setTabVisibility(gBrowser, newTab, true);
+          gBrowser.selectedTab = newTab;
+        } else {
+          selectFallbackInActiveWorkspace(new Set([tab, newTab]));
+        }
+      }
+
+      manager.handleTabClose(tab);
+      if (typeof gBrowser.removeTab === "function") {
+        gBrowser.removeTab(tab);
+      }
+      manager.applyVisibility(gBrowser, activeWorkspaceId);
+      return { ok: true, tab: newTab, reopened: true };
+    },
+
+    findEssentialAcrossWindows(key, currentGBrowser, windowEnumerator) {
+      if (!key) {
+        return null;
+      }
+      if (currentGBrowser) {
+        const localTab = manager.findTabByKey(currentGBrowser, key);
+        if (localTab) {
+          return {
+            window: currentGBrowser.ownerGlobal ?? null,
+            gBrowser: currentGBrowser,
+            tab: localTab,
+          };
+        }
+      }
+
+      const source =
+        typeof windowEnumerator === "function"
+          ? windowEnumerator()
+          : windowEnumerator ??
+            globalThis.Services?.wm?.getEnumerator?.("navigator:browser");
+      if (!source) {
+        return null;
+      }
+
+      const windows = [];
+      if (
+        typeof source.hasMoreElements === "function" &&
+        typeof source.getNext === "function"
+      ) {
+        while (source.hasMoreElements()) {
+          windows.push(source.getNext());
+        }
+      } else if (typeof source[Symbol.iterator] === "function") {
+        for (const win of source) {
+          windows.push(win);
+        }
+      }
+
+      for (const win of windows) {
+        if (!win || win.closed) {
+          continue;
+        }
+        const gb = win.gBrowser;
+        if (!gb || gb === currentGBrowser) {
+          continue;
+        }
+        const found = manager.findTabByKey(gb, key);
+        if (found) {
+          return { window: win, gBrowser: gb, tab: found };
         }
       }
       return null;

@@ -7,6 +7,7 @@
 pref("sidebar.revamp", false);
 pref("sidebar.verticalTabs", false);
 pref("bloodhound.sidebar.compactMode", false);
+pref("bloodhound.sidebar.collapsedMode", false);
 pref("bloodhound.suspender.normalIdleMs", 1800000);
 pref("bloodhound.suspender.warnIdleMs", 300000);
 pref("bloodhound.suspender.criticalIdleMs", 60000);

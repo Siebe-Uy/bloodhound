@@ -166,6 +166,15 @@
   <script>
     const form = document.getElementById("bh-newtab-form");
     const input = document.getElementById("bh-newtab-input");
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
+    const hintLabels = isMac
+      ? ["⌘T", "⌘K", "⌘⌥S"]
+      : ["Ctrl+T", "Ctrl+K", "Ctrl+Alt+S"];
+    document.querySelectorAll(".hint kbd").forEach((kbd, index) => {
+      if (hintLabels[index]) {
+        kbd.textContent = hintLabels[index];
+      }
+    });
 
     function toDestination(raw) {
       const value = String(raw || "").trim();
