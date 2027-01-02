@@ -92,11 +92,6 @@ priv fn resolve_root() -> str needs { std.sys.Fs } fails { BuilderError } {
 }
 
 priv fn is_nogit_vendor(vendor: str) -> bool needs { std.sys.Fs } {
-    let git_dir = path_join(vendor, ".git")
-    let has_git = std.sys.Fs.exists(git_dir) catch { _ => false }
-    if has_git {
-        return false
-    }
     let marker = path_join(vendor, ".bloodhound-nogit")
     std.sys.Fs.exists(marker) catch { _ => false }
 }
@@ -422,8 +417,21 @@ priv fn cmd_fetch_impl(no_git: bool) needs { std.sys.Fs, std.sys.Process, std.sy
         }
 
         if no_git {
+            // Create a lightweight empty-commit .git boundary so neither `git apply`
+            // nor `./mach` (mozversioncontrol) walks up into the parent Bloodhound repo,
+            // while still skipping the slow 300k-file `git add -A && git commit`.
+            run_inherit("git", ["init", "-q"], vendor)?
+            if platform.os == cli.config.HostOs.Windows {
+                run_inherit("git", ["config", "core.longpaths", "true"], vendor)?
+            }
+            run_inherit(
+                "git",
+                ["-c", "user.name=Bloodhound", "-c", "user.email=bloodhound@local", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-q", "-m", "Base Firefox tree (${tc.firefox_commit})"],
+                vendor,
+            )?
+            run_inherit("git", ["tag", "-f", "bloodhound-base", "HEAD"], vendor)?
             std.sys.write_text(nogit_marker, "${tc.firefox_commit}\n") catch { e => fail BuilderError.Io { path: nogit_marker, message: e.kind.message() } }
-            std.sys.Stdio.eprintln("Extracted vendor/firefox at pinned commit ${tc.firefox_commit} (--no-git).")
+            std.sys.Stdio.eprintln("Extracted vendor/firefox at pinned commit ${tc.firefox_commit} (--no-git, empty repo boundary).")
             return
         }
 
