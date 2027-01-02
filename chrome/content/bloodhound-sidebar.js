@@ -226,6 +226,8 @@ export function createSidebarController(deps = {}) {
   const onCopyActiveUrl = deps.onCopyActiveUrl ?? null;
   const onTogglePinActiveTab = deps.onTogglePinActiveTab ?? null;
   const onSplitActive = deps.onSplitActive ?? null;
+  const onToggleExtensionsPanel =
+    deps.onToggleExtensionsPanel ?? ((evt) => globalThis.gUnifiedExtensions?.togglePanel?.(evt));
   const onOpenEssential = deps.onOpenEssential ?? (() => {});
   const onReorderTab = deps.onReorderTab ?? null;
   const onDropTabOnFolder = deps.onDropTabOnFolder ?? null;
@@ -1424,6 +1426,22 @@ export function createSidebarController(deps = {}) {
 
       listen(el("bloodhound-split-toggle"), "click", () => {
         onSplitActive?.();
+      });
+
+      // #unified-extensions-button is reparented out of #navigator-toolbox into
+      // #bloodhound-extensions-slot, so navigator-toolbox.js's delegated mousedown/keypress
+      // listener no longer sees it; forward directly to gUnifiedExtensions.togglePanel.
+      const unifiedExtBtn = el("unified-extensions-button");
+      listen(unifiedExtBtn, "mousedown", (evt) => {
+        if (evt.button !== 0 || (isMac && evt.ctrlKey)) {
+          return;
+        }
+        onToggleExtensionsPanel?.(evt);
+      });
+      listen(unifiedExtBtn, "keypress", (evt) => {
+        if (evt.key === " " || evt.key === "Enter") {
+          onToggleExtensionsPanel?.(evt);
+        }
       });
 
       // Intercept Firefox's reserved Cmd+T XUL command so it opens Zen-style floating search.

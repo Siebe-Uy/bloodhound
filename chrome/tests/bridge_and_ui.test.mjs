@@ -1948,6 +1948,23 @@ describe("bloodhound-sidebar controller", () => {
     stop();
     assert.equal(disconnected, true);
     assert.equal(cuiListeners.length, 0);
+
+    // Clicking or pressing Enter/Space on reparented #unified-extensions-button toggles panel
+    const toggledEvents = [];
+    const extCtrl = createSidebarController({
+      document: doc,
+      window: new FakeElement("window"),
+      isMac: true,
+      onToggleExtensionsPanel: (evt) => toggledEvents.push(evt.type),
+    });
+    extCtrl.init();
+    unifiedBtn.dispatchEvent({ type: "mousedown", button: 0, ctrlKey: false });
+    unifiedBtn.dispatchEvent({ type: "mousedown", button: 2, ctrlKey: false });
+    unifiedBtn.dispatchEvent({ type: "mousedown", button: 0, ctrlKey: true });
+    unifiedBtn.dispatchEvent({ type: "keypress", key: "Enter" });
+    unifiedBtn.dispatchEvent({ type: "keypress", key: " " });
+    assert.deepEqual(toggledEvents, ["mousedown", "keypress", "keypress"]);
+    extCtrl.destroy();
   });
 
   it("skips closing tabs and handles empty usercontextid attribute in collectSidebarSections", () => {
