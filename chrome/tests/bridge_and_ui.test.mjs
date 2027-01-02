@@ -3086,6 +3086,88 @@ describe("bloodhound-sidebar controller", () => {
     ctrl.destroy();
   });
 
+  it("Cmd+T floating search hides results until typed, filters blank New Tabs, and activates cross-workspace or fallback URL results", () => {
+    const sidebar = new FakeElement("div", "bloodhound-sidebar");
+    const overlay = new FakeElement("div", "bloodhound-quick-switcher");
+    const input = new FakeElement("input", "bloodhound-quick-switcher-input");
+    const resultsEl = new FakeElement("div", "bloodhound-quick-switcher-results");
+    const doc = createFakeDocument({
+      "bloodhound-sidebar": sidebar,
+      "bloodhound-quick-switcher": overlay,
+      "bloodhound-quick-switcher-input": input,
+      "bloodhound-quick-switcher-results": resultsEl,
+    });
+    const win = new FakeElement("window");
+    const bridge = {
+      search(query) {
+        if (!query) {
+          return [
+            { kind: "tab", id_or_key: "t-new", title: "New Tab", subtitle: "about:newtab", score: 0 },
+            { kind: "tab", id_or_key: "t-docs", title: "Docs", subtitle: "https://docs.example", score: 0 },
+          ];
+        }
+        return [
+          { kind: "tab", id_or_key: "t-new", title: "New Tab", subtitle: "about:newtab", score: 5 },
+          { kind: "tab", id_or_key: "t-docs", title: "Docs", subtitle: "https://docs.example", score: 30 },
+        ];
+      },
+    };
+    const activated = [];
+    const ctrl = createSidebarController({
+      document: doc,
+      window: win,
+      bridge,
+      onActivateResult: (item) => activated.push(item),
+    });
+    ctrl.init();
+    ctrl.openFloatingSearch();
+    // Empty query in Cmd+T shows no results at all
+    assert.equal(resultsEl.children.length, 0);
+
+    // Typing shows matching non-blank results; ArrowDown + Enter activates the selected item
+    input.value = "doc";
+    input.dispatchEvent({ type: "input" });
+    assert.equal(resultsEl.children.length, 1);
+    assert.equal(resultsEl.children[0].getAttribute("data-id"), "t-docs");
+    input.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+    input.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.equal(activated.length, 1);
+    assert.equal(activated[0].id_or_key, "t-docs");
+    ctrl.destroy();
+
+    // activateQuickSwitcherResult switches workspace for cross-workspace tab and falls back to onOpenUrl for stale tabs
+    const otherTab = { key: "t-work" };
+    const switchedWs = [];
+    const openedUrls = [];
+    const fakeGBrowser = { selectedTab: null };
+    const fakeWorkspaces = {
+      findTabByKey: (_gb, key) => (key === "t-work" ? otherTab : null),
+      getWorkspaceForTab: () => 2,
+      getActiveWorkspaceId: () => 1,
+      switchWorkspace: (wId, wsId) => switchedWs.push([wId, wsId]),
+    };
+
+    const crossRes = activateQuickSwitcherResult(
+      { kind: "tab", id_or_key: "t-work", title: "Work", subtitle: "https://work.example" },
+      { workspaces: fakeWorkspaces, gBrowser: fakeGBrowser, windowId: 7 }
+    );
+    assert.equal(crossRes.kind, "tab");
+    assert.deepEqual(switchedWs, [[7, 2]]);
+    assert.equal(fakeGBrowser.selectedTab, otherTab);
+
+    const staleRes = activateQuickSwitcherResult(
+      { kind: "tab", id_or_key: "t-stale", title: "Old", subtitle: "https://stale.example" },
+      {
+        workspaces: fakeWorkspaces,
+        gBrowser: fakeGBrowser,
+        windowId: 7,
+        onOpenUrl: (u) => openedUrls.push(u),
+      }
+    );
+    assert.deepEqual(staleRes, { kind: "url", url: "https://stale.example" });
+    assert.deepEqual(openedUrls, ["https://stale.example"]);
+  });
+
   it("supports HTML5 drag-and-drop reordering on top/bottom halves of tab rows with target folderId", () => {
     assert.equal(BLOODHOUND_TAB_MIME, "application/x-bloodhound-tab-key");
 

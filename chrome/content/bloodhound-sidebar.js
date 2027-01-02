@@ -704,11 +704,34 @@ export function createSidebarController(deps = {}) {
     }
   }
 
+  function isBlankNewTabResult(item) {
+    if (!item || item.kind !== "tab") {
+      return false;
+    }
+    const url = String(item.subtitle || "").trim();
+    return (
+      url === "" ||
+      url === "about:newtab" ||
+      url === "about:blank" ||
+      url === BLOODHOUND_NEWTAB_URL
+    );
+  }
+
   function refreshSearch() {
     const input = el("bloodhound-quick-switcher-input");
     const query = input?.value ?? "";
-    const baseResults = bridge?.search?.(query, SEARCH_LIMIT) ?? [];
     const normalized = query.trim().toLowerCase();
+    if (quickMode === "newtab" && normalized.length === 0) {
+      results = [];
+      selectedIndex = -1;
+      renderResults();
+      return;
+    }
+    const rawResults = bridge?.search?.(query, SEARCH_LIMIT) ?? [];
+    const baseResults =
+      quickMode === "newtab"
+        ? rawResults.filter((item) => !isBlankNewTabResult(item))
+        : rawResults;
     if (
       quickMode === "switch" &&
       typeof onCheckUpdates === "function" &&
@@ -2293,7 +2316,7 @@ export function removeEssentialItem(
 
 export function activateQuickSwitcherResult(
   item,
-  { workspaces, bridge, gBrowser, windowId, onRender } = {}
+  { workspaces, bridge, gBrowser, windowId, onRender, onOpenEssential, onOpenUrl } = {}
 ) {
   if (!item) {
     return null;
@@ -2331,10 +2354,34 @@ export function activateQuickSwitcherResult(
       workspaceId: Number.isFinite(wsId) && wsId > 0 ? wsId : null,
     };
   }
+  if (item.kind === "essential" && typeof onOpenEssential === "function") {
+    onOpenEssential({
+      key: item.id_or_key,
+      title: item.title || "",
+      url: item.subtitle || "",
+    });
+    return { kind: "essential", key: item.id_or_key };
+  }
   const tab = workspaces?.findTabByKey?.(gBrowser, item.id_or_key);
   if (tab && gBrowser) {
+    const tabWsId = workspaces?.getWorkspaceForTab?.(tab);
+    const activeWsId = workspaces?.getActiveWorkspaceId?.(windowId);
+    if (
+      Number.isFinite(tabWsId) &&
+      tabWsId > 0 &&
+      Number.isFinite(activeWsId) &&
+      tabWsId !== activeWsId
+    ) {
+      workspaces?.switchWorkspace?.(windowId, tabWsId, gBrowser);
+    }
     gBrowser.selectedTab = tab;
+    onRender?.(Number.isFinite(tabWsId) && tabWsId > 0 ? tabWsId : undefined);
     return { kind: "tab", tab };
+  }
+  const fallbackUrl = String(item.subtitle || "").trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(fallbackUrl) && typeof onOpenUrl === "function") {
+    onOpenUrl(fallbackUrl);
+    return { kind: "url", url: fallbackUrl };
   }
   return null;
 }
@@ -3000,6 +3047,34 @@ function bootstrapInFirefox() {
             windowId,
             onRender: (wsId) =>
               renderSidebarSections(wsId ?? workspaces.getActiveWorkspaceId(windowId)),
+            onOpenEssential: (ess) => {
+              const persisted =
+                BloodhoundBridge.listEssentials?.().find((e) => e.key === ess.key) ?? ess;
+              openEssentialItem(persisted, {
+                workspaces,
+                bridge: BloodhoundBridge,
+                gBrowser: globalThis.gBrowser,
+                windowId,
+                sessionStore: getSessionStore(),
+                triggeringPrincipal:
+                  globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.(),
+                onRender: () => renderSidebarSections(workspaces.getActiveWorkspaceId(windowId)),
+              });
+            },
+            onOpenUrl: (url) => {
+              const created = workspaces.openTabInActiveWorkspace(
+                windowId,
+                url,
+                globalThis.gBrowser,
+                {
+                  triggeringPrincipal:
+                    globalThis.Services?.scriptSecurityManager?.getSystemPrincipal?.(),
+                }
+              );
+              if (created) {
+                renderSidebarSections(workspaces.getActiveWorkspaceId(windowId));
+              }
+            },
           }),
       });
 
