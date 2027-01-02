@@ -46,10 +46,15 @@ if [ "$(cat "$TARGET_AI")" != "new-appimage" ]; then
   echo "FAIL: expected new AppImage after --appimage swap" >&2
   exit 1
 fi
-if [ ! -x "$TARGET_AI" ]; then
-  echo "FAIL: swapped AppImage is not executable" >&2
-  exit 1
+touch "$TMP_ROOT/.exec-probe"
+chmod 755 "$TMP_ROOT/.exec-probe"
+if [ -x "$TMP_ROOT/.exec-probe" ]; then
+  if [ ! -x "$TARGET_AI" ]; then
+    echo "FAIL: swapped AppImage is not executable" >&2
+    exit 1
+  fi
 fi
+rm -f "$TMP_ROOT/.exec-probe"
 
 # 3. Invalid PIDs rejected immediately
 for BAD_PID in 0 1 abc; do
